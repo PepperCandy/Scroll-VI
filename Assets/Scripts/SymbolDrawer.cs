@@ -6,6 +6,8 @@ public class SymbolDrawer : MonoBehaviour
     public int seed = 0;
     public float symbolSize = 0.8f;
     public float lineWidth = 0.06f;
+    // false = grammar, true = turtle
+    public bool useTurtle = false;
 
     Material lineMaterial;
 
@@ -13,13 +15,18 @@ public class SymbolDrawer : MonoBehaviour
     {
         lineMaterial = new Material(Shader.Find("Sprites/Default"));
         SymbolGrammar grammar = new SymbolGrammar(seed);
+        SymbolTurtle turtle = new SymbolTurtle(seed);
 
         // draw all 27 numbers, 9 in each row
         for (int n = 0; n < 27; n++)
         {
             float x = (n % 9 - 4) * 1.4f * symbolSize;
             float y = (1 - n / 9) * 2f * symbolSize;
-            DrawSymbol(grammar.GetSymbol(n), new Vector3(x, y, 0), "Symbol " + n);
+
+            List<List<Vector2>> strokes = grammar.GetSymbol(n);
+            if (useTurtle)
+                strokes = turtle.GetSymbol(n);
+            DrawSymbol(strokes, new Vector3(x, y, 0), "Symbol " + n);
         }
     }
 
