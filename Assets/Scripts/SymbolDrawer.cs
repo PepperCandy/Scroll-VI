@@ -14,6 +14,15 @@ public class SymbolDrawer : MonoBehaviour
     void Start()
     {
         lineMaterial = new Material(Shader.Find("Sprites/Default"));
+        Draw();
+    }
+
+    // clears the old symbols and draws all 27 again with the current seed
+    public void Draw()
+    {
+        foreach (Transform child in transform)
+            Destroy(child.gameObject);
+
         SymbolGrammar grammar = new SymbolGrammar(seed);
         SymbolTurtle turtle = new SymbolTurtle(seed);
 
