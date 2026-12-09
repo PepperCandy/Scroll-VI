@@ -110,6 +110,9 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     {
         mode = (mode + 1) % 3;
         hovered = 0;
+        hoveredRow = null;
+        hoveredIndex = -1;
+        previewOriginal = false;
         RefreshStory();
     }
 
@@ -134,6 +137,9 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     ScrollRect scroll;
     Canvas rootCanvas;
     int hovered;
+    TMP_Text hoveredRow;
+    int hoveredIndex = -1;
+    bool previewOriginal;
     const string MarkStart = "<mark=#FFD34F88>";
 
     void Start()
@@ -146,10 +152,19 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     {
         var mouse = UnityEngine.InputSystem.Mouse.current;
         int id = 0;
+        TMP_Text hitRow = null;
+        int hitIndex = -1;
         if (mode != 2 && Application.isFocused && mouse != null && !mouse.leftButton.isPressed)
-            id = PickSymbol(mouse.position.ReadValue());
+            id = PickSymbol(mouse.position.ReadValue(), out hitRow, out hitIndex);
 
         int previous = hovered;
+        // A typed guess stays visible until the pointer enters another cell.
+        // Use the visible character index, which stays stable when TMP tags change.
+        bool wasPreviewing = previewOriginal;
+        if (id != hovered || hitRow != hoveredRow || hitIndex != hoveredIndex)
+            previewOriginal = id != 0 && guesses.ContainsKey(id);
+        hoveredRow = hitRow;
+        hoveredIndex = hitIndex;
         hovered = id;
         bool edited = false;
         var keyboard = UnityEngine.InputSystem.Keyboard.current;
@@ -171,11 +186,15 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
                 }
             }
         }
-        if (previous != hovered || edited) RefreshStory(previous, hovered);
+        if (edited) previewOriginal = false;
+        if (previous != hovered || edited || wasPreviewing != previewOriginal)
+            RefreshStory(previous, hovered);
     }
 
-    int PickSymbol(Vector2 point)
+    int PickSymbol(Vector2 point, out TMP_Text hitRow, out int hitIndex)
     {
+        hitRow = null;
+        hitIndex = -1;
         if (rootCanvas == null || scroll == null) return 0;
         Camera cam = rootCanvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : rootCanvas.worldCamera;
         RectTransform viewport = scroll.viewport != null ? scroll.viewport : (RectTransform)scroll.transform;
@@ -195,12 +214,19 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             for (int i = 0; i < info.characterCount; i++)
             {
                 var ch = info.characterInfo[i];
-                if (!ch.isVisible || local.y < ch.descender || local.y > ch.ascender) continue;
+                if (!ch.isVisible) continue;
+                var line = info.lineInfo[ch.lineNumber];
+                if (local.y < line.descender || local.y > line.ascender) continue;
                 float left = i > 0 && info.characterInfo[i - 1].lineNumber == ch.lineNumber
                     ? info.characterInfo[i - 1].xAdvance : ch.origin;
                 if (local.x < left || local.x >= ch.xAdvance) continue;
                 int id;
-                if (pair.Value.TryGetValue(ch.index, out id)) return id;
+                if (pair.Value.TryGetValue(ch.index, out id))
+                {
+                    hitRow = row;
+                    hitIndex = i;
+                    return id;
+                }
             }
         }
         return 0;
@@ -210,12 +236,18 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     {
         int previous = hovered;
         hovered = 0;
+        hoveredRow = null;
+        hoveredIndex = -1;
+        previewOriginal = false;
         if (previous != 0) RefreshStory(previous, 0);
     }
 
     void ResetAlphabet()
     {
         hovered = 0;
+        hoveredRow = null;
+        hoveredIndex = -1;
+        previewOriginal = false;
         guesses.Clear();
         DrawSymbols();
         RefreshStory();
@@ -274,7 +306,9 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
                 if (hovered == n) result.Append(MarkStart);
                 offsets[result.Length] = n;
                 char guess;
-                result.Append(guesses.TryGetValue(n, out guess) ? guess : (char)(0xE000 + n));
+                // Preview never modifies the saved guess.
+                bool reveal = previewOriginal && hovered == n;
+                result.Append(!reveal && guesses.TryGetValue(n, out guess) ? guess : (char)(0xE000 + n));
                 if (hovered == n) result.Append("</mark>");
                 result.Append("</mspace>");
             }
@@ -292,6 +326,9 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             if (c == '>')
                 inTag = false;
         }
+        // VillageController creates Day headers with rich text disabled. Enable
+        // TMP formatting for encoded rows on first render and on mode changes.
+        if (offsets.Count > 0 && !row.richText) row.richText = true;
         return result.ToString();
     }
 
