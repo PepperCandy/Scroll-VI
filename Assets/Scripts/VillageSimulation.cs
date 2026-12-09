@@ -19,7 +19,7 @@ namespace VillageScroll
     [Serializable]
     public sealed class VillageRules
     {
-        public int initialAffection = 15;
+        public int initialAffection = 15; // Self only. Other villagers start with random affection.
         public int minAffection = 0;
         public int maxAffection = 30;
         public int lowMax = 9;
@@ -110,6 +110,9 @@ namespace VillageScroll
             if (configs == null || configs.Count == 0) throw new ArgumentException("Add at least one villager.");
             this.rules = rules.Copy(); // Fixed for this session; edits apply on Restart.
             random = new Random(seed);
+            // Keep the existing movement and dice sequence intact for a given seed.
+            var affectionRandom = new Random(seed ^ 0x51ED270B);
+            long affectionRange = (long)this.rules.maxAffection - this.rules.minAffection + 1;
             affection = new int[configs.Count, configs.Count];
             for (int i = 0; i < configs.Count; i++)
             {
@@ -119,7 +122,13 @@ namespace VillageScroll
                 if (config.charisma < 1 || config.charisma > 6)
                     throw new ArgumentException("Charisma must be between 1 and 6.");
                 villagers.Add(new VillagerState(config, new Cell(random.Next(3), random.Next(3))));
-                for (int j = 0; j < configs.Count; j++) affection[i, j] = rules.initialAffection;
+                // Draw each direction independently, once per simulation, including both limits.
+                for (int j = 0; j < configs.Count; j++)
+                {
+                    affection[i, j] = i == j
+                        ? this.rules.initialAffection
+                        : (int)(this.rules.minAffection + (long)(affectionRandom.NextDouble() * affectionRange));
+                }
             }
             Villagers = villagers.AsReadOnly();
         }
