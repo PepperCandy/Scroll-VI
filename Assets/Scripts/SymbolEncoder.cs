@@ -1,3 +1,4 @@
+using UnityEngine.UI;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -85,12 +86,22 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     // runs before VillageController so the layout uses the changed text
     void LateUpdate()
     {
-        foreach (TMP_Text text in storyContent.GetComponentsInChildren<TMP_Text>(true))
+        expired.Clear();
+        foreach (var entry in originals)
+            if (entry.Key == null) expired.Add(entry.Key);
+        foreach (var old in expired)
+        {
+            originals.Remove(old);
+            symbolOffsets.Remove(old);
+        }
+        storyContent.GetComponentsInChildren<TMP_Text>(true, storyRows);
+        foreach (TMP_Text text in storyRows)
         {
             if (!originals.ContainsKey(text))
             {
                 originals[text] = text.text;
-                text.text = ChangeText(text.text);
+                symbolOffsets[text] = new Dictionary<int, int>();
+                text.text = ChangeText(text, text.text);
             }
         }
     }
@@ -98,29 +109,135 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     public void NextMode()
     {
         mode = (mode + 1) % 3;
-        foreach (KeyValuePair<TMP_Text, string> pair in originals)
-        {
-            // rows get deleted when the game restarts
-            if (pair.Key != null)
-                pair.Key.text = ChangeText(pair.Value);
-        }
+        hovered = 0;
+        RefreshStory();
     }
 
     public void SwitchMethod()
     {
         useTurtle = !useTurtle;
-        DrawSymbols();
+        ResetAlphabet();
     }
 
     public void NewSeed()
     {
         seed = Random.Range(0, 100000);
-        DrawSymbols();
+        ResetAlphabet();
     }
 
-    string ChangeText(string text)
+    // Every guess belongs to an original symbol, even when two guesses are identical.
+    readonly Dictionary<int, char> guesses = new Dictionary<int, char>();
+    readonly Dictionary<TMP_Text, Dictionary<int, int>> symbolOffsets =
+        new Dictionary<TMP_Text, Dictionary<int, int>>();
+    readonly List<TMP_Text> expired = new List<TMP_Text>();
+    readonly List<TMP_Text> storyRows = new List<TMP_Text>();
+    ScrollRect scroll;
+    Canvas rootCanvas;
+    int hovered;
+    const string MarkStart = "<mark=#FFD34F88>";
+
+    void Start()
     {
-        string result = "";
+        scroll = storyContent.GetComponentInParent<ScrollRect>();
+        rootCanvas = storyContent.GetComponentInParent<Canvas>().rootCanvas;
+    }
+
+    void Update()
+    {
+        var mouse = UnityEngine.InputSystem.Mouse.current;
+        int id = 0;
+        if (mode != 2 && Application.isFocused && mouse != null && !mouse.leftButton.isPressed)
+            id = PickSymbol(mouse.position.ReadValue());
+
+        int previous = hovered;
+        hovered = id;
+        bool edited = false;
+        var keyboard = UnityEngine.InputSystem.Keyboard.current;
+        if (id != 0 && keyboard != null && !keyboard.ctrlKey.isPressed &&
+            !keyboard.altKey.isPressed && !keyboard.leftMetaKey.isPressed && !keyboard.rightMetaKey.isPressed)
+        {
+            if (keyboard.backspaceKey.wasPressedThisFrame)
+                edited = guesses.Remove(id);
+            else
+            {
+                for (int i = 0; i < 26; i++)
+                {
+                    var key = (UnityEngine.InputSystem.Key)((int)UnityEngine.InputSystem.Key.A + i);
+                    if (!keyboard[key].wasPressedThisFrame) continue;
+                    char letter = (char)((keyboard.shiftKey.isPressed ? 'A' : 'a') + i);
+                    guesses[id] = letter;
+                    edited = true;
+                    break;
+                }
+            }
+        }
+        if (previous != hovered || edited) RefreshStory(previous, hovered);
+    }
+
+    int PickSymbol(Vector2 point)
+    {
+        if (rootCanvas == null || scroll == null) return 0;
+        Camera cam = rootCanvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : rootCanvas.worldCamera;
+        RectTransform viewport = scroll.viewport != null ? scroll.viewport : (RectTransform)scroll.transform;
+        if (!RectTransformUtility.RectangleContainsScreenPoint(viewport, point, cam)) return 0;
+
+        // Rows deliberately ignore pointer raycasts. Use TMP's laid-out cells, including
+        // the side bearings of narrow letters, so a replacement stays easy to edit.
+        foreach (var pair in symbolOffsets)
+        {
+            TMP_Text row = pair.Key;
+            if (row == null || !row.isActiveAndEnabled || pair.Value.Count == 0) continue;
+            RectTransform rect = row.rectTransform;
+            Vector2 local;
+            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(rect, point, cam, out local)
+                || !rect.rect.Contains(local)) continue;
+            var info = row.textInfo;
+            for (int i = 0; i < info.characterCount; i++)
+            {
+                var ch = info.characterInfo[i];
+                if (!ch.isVisible || local.y < ch.descender || local.y > ch.ascender) continue;
+                float left = i > 0 && info.characterInfo[i - 1].lineNumber == ch.lineNumber
+                    ? info.characterInfo[i - 1].xAdvance : ch.origin;
+                if (local.x < left || local.x >= ch.xAdvance) continue;
+                int id;
+                if (pair.Value.TryGetValue(ch.index, out id)) return id;
+            }
+        }
+        return 0;
+    }
+
+    void OnDisable()
+    {
+        int previous = hovered;
+        hovered = 0;
+        if (previous != 0) RefreshStory(previous, 0);
+    }
+
+    void ResetAlphabet()
+    {
+        hovered = 0;
+        guesses.Clear();
+        DrawSymbols();
+        RefreshStory();
+    }
+
+    void RefreshStory(int oldId = 0, int newId = 0)
+    {
+        foreach (var pair in originals)
+        {
+            if (pair.Key == null) continue;
+            var offsets = symbolOffsets[pair.Key];
+            if ((oldId != 0 || newId != 0) &&
+                !offsets.ContainsValue(oldId) && !offsets.ContainsValue(newId)) continue;
+            pair.Key.text = ChangeText(pair.Key, pair.Value);
+        }
+    }
+
+    string ChangeText(TMP_Text row, string text)
+    {
+        var offsets = symbolOffsets[row];
+        offsets.Clear();
+        var result = new System.Text.StringBuilder(text.Length * 3);
         bool inDialog = false;
         bool inTag = false;
         foreach (char c in text)
@@ -146,28 +263,36 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             if (mode == 1 && inDialog)
                 change = true;
 
-            char lower = char.ToLower(c);
+            char lower = char.ToLowerInvariant(c);
             if (change && !inTag && lower >= 'a' && lower <= 'z')
             {
                 // a = 1 ... z = 26
                 int n = lower - 'a' + 1;
-                result += (char)(0xE000 + n);
+                // TMP characterInfo.index counts source UTF-16 units, including rich text tags.
+                // Use the same advance for symbols and guesses so typing does not move the target.
+                result.Append("<mspace=1.1em>");
+                if (hovered == n) result.Append(MarkStart);
+                offsets[result.Length] = n;
+                char guess;
+                result.Append(guesses.TryGetValue(n, out guess) ? guess : (char)(0xE000 + n));
+                if (hovered == n) result.Append("</mark>");
+                result.Append("</mspace>");
             }
             else if (change && !inTag && c == ' ')
             {
                 // keep the normal space after it so lines can still wrap there
-                result += spaceChar;
-                result += c;
+                result.Append(spaceChar);
+                result.Append(c);
             }
             else
             {
-                result += c;
+                result.Append(c);
             }
 
             if (c == '>')
                 inTag = false;
         }
-        return result;
+        return result.ToString();
     }
 
     // 9 x 3 cells, one symbol in each
