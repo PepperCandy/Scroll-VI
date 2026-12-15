@@ -16,12 +16,16 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     public int seed = 0;
     // false = grammar, true = turtle
     public bool useTurtle = false;
-    // 0 = all text, 1 = only dialogue, 2 = none
+    // 0 = all puzzle text, 1 = only dialogue, 2 = none
     public int mode = 1;
     public Color symbolColor = new Color(0.286f, 0.235f, 0.176f);
     public float lineWidth = 0.12f;
     // extra gap added to spaces between symbol words, 1 = one symbol wide
     public float spaceWidth = 0.6f;
+
+    [Header("Three different correct letters")]
+    [Range(0.4f, 2f)] public float flashSeconds = 1f;
+    public event System.Action<string> ThreeCorrect;
 
     const int cellSize = 96;
     const char dialogStart = '\uE100';
@@ -32,11 +36,43 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     Texture2D texture;
     TMP_SpriteAsset spriteAsset;
     TMP_SpriteAsset oldSpriteAsset;
-    // the text before we changed it, so we can switch back
-    Dictionary<TMP_Text, string> originals = new Dictionary<TMP_Text, string>();
+    // Only the active page is rendered. Each page owns its source strings and symbol
+    // offsets so an inactive TMP string is never used as fresh plaintext on return.
+    sealed class Page
+    {
+        public int seed, mode;
+        public bool turtle;
+        public Color32[] atlas;
+        public ScrollGuesses guesses;
+        public readonly Dictionary<TMP_Text, string> originals = new Dictionary<TMP_Text, string>();
+        public readonly Dictionary<TMP_Text, Dictionary<int, int>> offsets =
+            new Dictionary<TMP_Text, Dictionary<int, int>>();
+        public readonly Dictionary<TMP_Text, ulong> letterMasks = new Dictionary<TMP_Text, ulong>();
+
+        public Page(int seed, bool turtle, int mode)
+        {
+            this.seed = seed;
+            this.turtle = turtle;
+            this.mode = mode;
+            guesses = new ScrollGuesses(turtle);
+        }
+    }
+
+    Page story, poem, page;
+    Dictionary<TMP_Text, string> originals => page.originals;
+    Dictionary<TMP_Text, Dictionary<int, int>> symbolOffsets => page.offsets;
+    ScrollGuesses guesses => page.guesses;
+    public bool InPoem => page != null && page == poem;
+    ulong activeLetters;
+    VillageScroll.VillageController village;
 
     void Awake()
     {
+        village = GetComponent<VillageScroll.VillageController>();
+        mode = Mathf.Clamp(mode, 0, 2);
+        story = new Page(seed, useTurtle, mode);
+        poem = new Page(DifferentSeed(seed, seed), useTurtle, 0);
+        page = story;
         texture = SymbolInk.Create(cellSize);
         DrawSymbols();
 
@@ -70,11 +106,14 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     void OnDestroy()
     {
         // put the old one back so the tmp settings file isn't changed
-        if (TMP_Settings.defaultSpriteAsset == spriteAsset)
+        if (spriteAsset != null && TMP_Settings.defaultSpriteAsset == spriteAsset)
             TMP_Settings.defaultSpriteAsset = oldSpriteAsset;
-        if (spriteAsset != null) Destroy(spriteAsset.material);
-        Destroy(spriteAsset);
-        Destroy(texture);
+        if (spriteAsset != null)
+        {
+            if (spriteAsset.material != null) Destroy(spriteAsset.material);
+            Destroy(spriteAsset);
+        }
+        if (texture != null) Destroy(texture);
     }
 
     public override string Encode(string plaintext)
@@ -83,8 +122,12 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     }
 
     // runs before VillageController so the layout uses the changed text
-    void LateUpdate()
+    void LateUpdate() { LateUpdateRows(); }
+
+    void LateUpdateRows()
     {
+        activeLetters = 0;
+        if (storyContent == null) return;
         expired.Clear();
         foreach (var entry in originals)
             if (entry.Key == null) expired.Add(entry.Key);
@@ -92,6 +135,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         {
             originals.Remove(old);
             symbolOffsets.Remove(old);
+            page.letterMasks.Remove(old);
         }
         storyContent.GetComponentsInChildren<TMP_Text>(true, storyRows);
         foreach (TMP_Text text in storyRows)
@@ -102,35 +146,90 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
                 symbolOffsets[text] = new Dictionary<int, int>();
                 text.text = ChangeText(text, text.text);
             }
+            // Include all active history, even above or below the viewport.
+            // Skip hidden/pending rows and rows waiting for end-of-frame destruction.
+            if (text.isActiveAndEnabled)
+                activeLetters |= page.letterMasks[text];
         }
+    }
+
+    // Called after our LateUpdate, once the day's final row has been presented.
+    public bool CheckComplete(out bool celebrate)
+    {
+        celebrate = false;
+        if (mode == 2 || !isActiveAndEnabled || page == null) return false;
+        if (!guesses.CheckComplete(activeLetters, Time.unscaledTime, out celebrate)) return false;
+        if (celebrate) RefreshStory();
+        return true;
+    }
+
+    static int DifferentSeed(int current, int other)
+    {
+        int next = Random.Range(0, 100000);
+        while (next == current || next == other) next = (next + 1) % 100000;
+        return next;
+    }
+
+    public void SelectPage(bool isPoem, RectTransform content)
+    {
+        if (content == null) return;
+        Page target = isPoem ? poem : story;
+        if (target != page)
+        {
+            page.mode = mode;
+            page.seed = seed;
+            page.turtle = useTurtle;
+            page = target;
+            mode = page.mode;
+            seed = page.seed;
+            useTurtle = page.turtle;
+            // Reuse the page's ink when returning to a reading.
+            if (page.atlas == null) DrawSymbols();
+            else
+            {
+                texture.SetPixels32(page.atlas);
+                texture.Apply(true);
+            }
+        }
+        storyContent = content;
+        BindInput();
+        ClearPointer();
+        guesses.Tick(Time.unscaledTime, flashSeconds);
+        SyncText();
+    }
+
+    public void SyncText()
+    {
+        // Register new stanzas before the ScrollRect measures their height.
+        LateUpdateRows();
+        RefreshStory();
     }
 
     public void NextMode()
     {
-        mode = (mode + 1) % 3;
-        hovered = 0;
-        hoveredRow = null;
-        hoveredIndex = -1;
-        previewOriginal = false;
+        mode = InPoem ? (mode == 0 ? 2 : 0) : (mode + 1) % 3;
+        ClearPointer();
         RefreshStory();
     }
 
     public void SwitchMethod()
     {
         useTurtle = !useTurtle;
-        ResetAlphabet();
+        ResetAlphabet(true);
     }
 
     public void NewSeed()
     {
-        seed = Random.Range(0, 100000);
-        ResetAlphabet();
+        seed = DifferentSeed(seed, InPoem ? story.seed : poem.seed);
+        ResetAlphabet(true);
     }
 
-    // Every guess belongs to an original symbol, even when two guesses are identical.
-    readonly Dictionary<int, char> guesses = new Dictionary<int, char>();
-    readonly Dictionary<TMP_Text, Dictionary<int, int>> symbolOffsets =
-        new Dictionary<TMP_Text, Dictionary<int, int>>();
+    public void RestartCurrent(bool freshSeed)
+    {
+        if (freshSeed) NewSeed();
+        else ResetAlphabet(false);
+    }
+
     readonly List<TMP_Text> expired = new List<TMP_Text>();
     readonly List<TMP_Text> storyRows = new List<TMP_Text>();
     ScrollRect scroll;
@@ -141,14 +240,19 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     bool previewOriginal;
     const string MarkStart = "<mark=#FFD34F88>";
 
-    void Start()
+    void Start() { BindInput(); }
+
+    void BindInput()
     {
+        if (storyContent == null) return;
         scroll = storyContent.GetComponentInParent<ScrollRect>();
-        rootCanvas = storyContent.GetComponentInParent<Canvas>().rootCanvas;
+        Canvas parent = storyContent.GetComponentInParent<Canvas>();
+        rootCanvas = parent != null ? parent.rootCanvas : null;
     }
 
     void Update()
     {
+        bool redraw = guesses.Tick(Time.unscaledTime, flashSeconds);
         var mouse = UnityEngine.InputSystem.Mouse.current;
         int id = 0;
         TMP_Text hitRow = null;
@@ -161,7 +265,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         // Use the visible character index, which stays stable when TMP tags change.
         bool wasPreviewing = previewOriginal;
         if (id != hovered || hitRow != hoveredRow || hitIndex != hoveredIndex)
-            previewOriginal = id != 0 && guesses.ContainsKey(id);
+            previewOriginal = id != 0 && guesses.Get(id) != 0 && !guesses.Flashing(id);
         hoveredRow = hitRow;
         hoveredIndex = hitIndex;
         hovered = id;
@@ -171,22 +275,31 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             !keyboard.altKey.isPressed && !keyboard.leftMetaKey.isPressed && !keyboard.rightMetaKey.isPressed)
         {
             if (keyboard.backspaceKey.wasPressedThisFrame)
-                edited = guesses.Remove(id);
+            {
+                edited = guesses.Get(id) != 0;
+                guesses.Set(id, (char)0, Time.unscaledTime);
+            }
             else
             {
-                for (int i = 0; i < 26; i++)
+                for (int i = 0; i < SymbolGrammar.CaseSize; i++)
                 {
                     var key = (UnityEngine.InputSystem.Key)((int)UnityEngine.InputSystem.Key.A + i);
                     if (!keyboard[key].wasPressedThisFrame) continue;
                     char letter = (char)((keyboard.shiftKey.isPressed ? 'A' : 'a') + i);
-                    guesses[id] = letter;
+                    string batch = guesses.Set(id, letter, Time.unscaledTime);
+                    if (batch != null)
+                    {
+                        redraw = true;   // include all occurrences, including earlier days
+                        ThreeCorrect?.Invoke(batch);
+                    }
                     edited = true;
                     break;
                 }
             }
         }
         if (edited) previewOriginal = false;
-        if (previous != hovered || edited || wasPreviewing != previewOriginal)
+        if (redraw) RefreshStory();
+        else if (previous != hovered || edited || wasPreviewing != previewOriginal)
             RefreshStory(previous, hovered);
     }
 
@@ -231,24 +344,26 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         return 0;
     }
 
+    void ClearPointer()
+    {
+        hovered = 0;
+        hoveredRow = null;
+        hoveredIndex = -1;
+        previewOriginal = false;
+    }
+
     void OnDisable()
     {
         int previous = hovered;
-        hovered = 0;
-        hoveredRow = null;
-        hoveredIndex = -1;
-        previewOriginal = false;
-        if (previous != 0) RefreshStory(previous, 0);
+        ClearPointer();
+        if (previous != 0 && page != null) RefreshStory(previous, 0);
     }
 
-    void ResetAlphabet()
+    void ResetAlphabet(bool redraw)
     {
-        hovered = 0;
-        hoveredRow = null;
-        hoveredIndex = -1;
-        previewOriginal = false;
-        guesses.Clear();
-        DrawSymbols();
+        ClearPointer();
+        page.guesses = new ScrollGuesses(useTurtle);
+        if (redraw) DrawSymbols();
         RefreshStory();
     }
 
@@ -264,10 +379,31 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         }
     }
 
+    bool IsVillageNotice(TMP_Text row, string text)
+    {
+        // Match the entire quiet-day row, never a phrase inside an event or dialogue.
+        string quiet = village != null ? village.quietDayText : "The village is quiet today.";
+        if (string.Equals(text, quiet, System.StringComparison.Ordinal)) return true;
+
+        // Day headers are direct children of Content. Event text is inside an EventRow.
+        if (text.Length <= 4 || !text.StartsWith("Day ", System.StringComparison.Ordinal) ||
+            row.transform.parent != storyContent) return false;
+        for (int i = 4; i < text.Length; i++)
+            if (text[i] < '0' || text[i] > '9') return false;
+        return true;
+    }
+
     string ChangeText(TMP_Text row, string text)
     {
         var offsets = symbolOffsets[row];
         offsets.Clear();
+        if (!InPoem && IsVillageNotice(row, text))
+        {
+            // No guess targets or required letters, even in Cipher / All.
+            page.letterMasks[row] = 0;
+            return text;
+        }
+        ulong letterMask = 0;
         var result = new System.Text.StringBuilder(text.Length * 3);
         bool inDialog = false;
         bool inTag = false;
@@ -300,16 +436,25 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
                 // Zero means no hover. Only the legacy turtle cipher folds case.
                 if (useTurtle) index %= SymbolGrammar.CaseSize;
                 int n = index + 1;
-                // TMP characterInfo.index counts source UTF-16 units, including rich text tags.
+                letterMask |= 1UL << n;
                 // Use the same advance for symbols and guesses so typing does not move the target.
                 result.Append("<mspace=0.87em>");
-                if (hovered == n) result.Append(MarkStart);
+                char guess = guesses.Get(n);
+                bool pulse = guesses.Flashing(n);
+                bool highlight = hovered == n && !pulse;
+                bool preview = previewOriginal && highlight;
+                bool italic = !preview && guesses.Italic(n);
+                if (highlight) result.Append(MarkStart);
+                if (pulse)
+                    result.Append(guesses.Lit(n) ? "<mark=#FFCC55DD><color=#5A260A>" : "<color=#5A260A44>");
+                if (italic) result.Append("<i>");
+                // TMP_TextInfo indexes the tagged UTF-16 source, not the visible characters.
                 offsets[result.Length] = n;
-                char guess;
-                // Preview never modifies the saved guess.
-                bool reveal = previewOriginal && hovered == n;
-                result.Append(!reveal && guesses.TryGetValue(n, out guess) ? guess : (char)(FirstSymbol + index));
-                if (hovered == n) result.Append("</mark>");
+                result.Append(!preview && guess != 0 ? guess : (char)(FirstSymbol + index));
+                if (italic) result.Append("</i>");
+                if (pulse)
+                    result.Append(guesses.Lit(n) ? "</color></mark>" : "</color>");
+                if (highlight) result.Append("</mark>");
                 result.Append("</mspace>");
             }
             else if (change && !inTag && c == ' ')
@@ -326,14 +471,17 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             if (c == '>')
                 inTag = false;
         }
-        // VillageController creates Day headers with rich text disabled. Enable
-        // TMP formatting for encoded rows on first render and on mode changes.
+        // Enable TMP formatting only for rows with encoded letters.
+        page.letterMasks[row] = letterMask;
         if (offsets.Count > 0 && !row.richText) row.richText = true;
         return result.ToString();
     }
 
     void DrawSymbols()
     {
-        SymbolInk.Draw(texture, seed, useTurtle, symbolColor, lineWidth);
+        if (page.atlas == null) page.atlas = new Color32[texture.width * texture.height];
+        SymbolInk.Paint(page.atlas, cellSize, seed, useTurtle, symbolColor, lineWidth);
+        texture.SetPixels32(page.atlas);
+        texture.Apply(true);
     }
 }
