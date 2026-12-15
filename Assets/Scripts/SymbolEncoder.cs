@@ -16,7 +16,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     public int seed = 0;
     // false = grammar, true = turtle
     public bool useTurtle = false;
-    // 0 = all text, 1 = only dialogue, 2 = none
+    // 0 = all puzzle text, 1 = only dialogue, 2 = none
     public int mode = 1;
     public Color symbolColor = new Color(0.286f, 0.235f, 0.176f);
     public float lineWidth = 0.12f;
@@ -58,9 +58,11 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     ScrollGuesses guesses => page.guesses;
     public bool InPoem => page == poem;
     int activeLetters;
+    VillageScroll.VillageController village;
 
     void Awake()
     {
+        village = GetComponent<VillageScroll.VillageController>();
         page = story;
         mode = Mathf.Clamp(mode, 0, 2);
         story.seed = seed;
@@ -378,10 +380,30 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         }
     }
 
+    bool IsVillageNotice(TMP_Text row, string text)
+    {
+        // Match the entire quiet-day row, never a phrase inside an event or dialogue.
+        string quiet = village != null ? village.quietDayText : "The village is quiet today.";
+        if (string.Equals(text, quiet, System.StringComparison.Ordinal)) return true;
+
+        // Day headers are direct children of Content. Event text is inside an EventRow.
+        if (text.Length <= 4 || !text.StartsWith("Day ", System.StringComparison.Ordinal) ||
+            row.transform.parent != storyContent) return false;
+        for (int i = 4; i < text.Length; i++)
+            if (text[i] < '0' || text[i] > '9') return false;
+        return true;
+    }
+
     string ChangeText(TMP_Text row, string text)
     {
         var offsets = symbolOffsets[row];
         offsets.Clear();
+        if (!InPoem && IsVillageNotice(row, text))
+        {
+            // No guess targets or required letters, even in Cipher / All.
+            page.letterMasks[row] = 0;
+            return text;
+        }
         int letterMask = 0;
         var result = new System.Text.StringBuilder(text.Length * 3);
         bool inDialog = false;
@@ -450,8 +472,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             if (c == '>')
                 inTag = false;
         }
-        // VillageController creates Day headers with rich text disabled. Enable
-        // TMP formatting for encoded rows on first render and on mode changes.
+        // Enable TMP formatting only for rows with encoded letters.
         page.letterMasks[row] = letterMask;
         if (offsets.Count > 0 && !row.richText) row.richText = true;
         return result.ToString();

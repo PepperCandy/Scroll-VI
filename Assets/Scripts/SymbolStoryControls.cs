@@ -92,6 +92,7 @@ public sealed class SymbolStoryControls : MonoBehaviour
         if (village.dialogueEncoder != encoder)
             Debug.LogWarning("Assign GameManager's SymbolEncoder to Village Controller > Dialogue Encoder for dialogue encryption.", this);
         if (buttonFont == null) buttonFont = village.dayHeaderPrefab.font;
+        SetupReadingScroll();
         CreateToolbar();
         CreateRose();
         CreateMusic();
@@ -101,6 +102,121 @@ public sealed class SymbolStoryControls : MonoBehaviour
         ready = true;
         if (startInPoem) ToggleReading();
         else RefreshUI();
+    }
+
+    void SetupReadingScroll()
+    {
+        // The original scene also has an unassigned, active horizontal bar.
+        // Detaching the reference alone would leave a clickable white handle.
+        Scrollbar horizontal = scroll.horizontalScrollbar;
+        Scrollbar vertical = scroll.verticalScrollbar;
+        scroll.horizontal = false;
+        scroll.horizontalScrollbar = null;
+        if (horizontal != null && horizontal != vertical && horizontal.gameObject != scroll.gameObject)
+            horizontal.gameObject.SetActive(false);
+        foreach (Transform child in scroll.transform)
+        {
+            var bar = child.GetComponent<Scrollbar>();
+            if (bar == null || bar == vertical) continue;
+            if (bar.direction == Scrollbar.Direction.LeftToRight ||
+                bar.direction == Scrollbar.Direction.RightToLeft)
+                bar.gameObject.SetActive(false);
+            else if (vertical == null)
+                vertical = bar;
+        }
+
+        if (vertical == null || vertical.handleRect == null) return;
+        scroll.vertical = true;
+        if (scroll.verticalScrollbar != vertical) scroll.verticalScrollbar = vertical;
+        // Keep the viewport width fixed so hiding the rail never rewraps a poem.
+        scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
+        SkinReadingScroll(vertical);
+    }
+
+    void SkinReadingScroll(Scrollbar bar)
+    {
+        RectTransform track = (RectTransform)bar.transform;
+        RectTransform handle = bar.handleRect;
+        // Recover the bottom space reserved for the former horizontal scrollbar.
+        if (track.anchorMin.y == 0f && track.anchorMax.y == 1f)
+            track.offsetMin = new Vector2(track.offsetMin.x, 0f);
+
+        // The native track and Handle retain their full hit areas, drag logic,
+        // and VillageClickArea. Only their artwork is replaced.
+        bar.transition = Selectable.Transition.None;
+        if (bar.targetGraphic != null) bar.targetGraphic.color = Color.clear;
+        KeepScrollHitArea(track);
+        KeepScrollHitArea(handle);
+
+        Color edge = new Color32(71, 46, 27, 255);
+        Color bronze = Color.Lerp(edge, gold, .30f);
+        Color glint = Color.Lerp(gold, ivory, .42f);
+        var rail = ScrollStrip(track, "Bronze rule", 2.2f, 5f, bronze);
+        rail.rectTransform.SetAsFirstSibling();
+        ScrollStrip(rail.rectTransform, "Fine gold line", .8f, 0f, gold);
+        ScrollDiamonds(rail.rectTransform, 6f, bronze);
+        ScrollDiamonds(rail.rectTransform, 3.3f, glint);
+
+        // The two pointed ends fit even at the scene's minimum handle height (20).
+        var rim = ScrollStrip(handle, "Ink outline", 10f, 5f, edge);
+        ScrollDiamonds(rim.rectTransform, 10f, edge);
+        var trim = ScrollStrip(rim.rectTransform, "Gold leaf", 8f, .4f, gold);
+        ScrollDiamonds(trim.rectTransform, 8f, gold);
+        var core = ScrollStrip(trim.rectTransform, "Green ribbon", 6f, .65f, ink);
+        ScrollDiamond(core.rectTransform, .5f, 4.4f, glint);
+
+        // Tint the ribbon, never the default Unity sprite. Selected stays green.
+        var colors = ColorBlock.defaultColorBlock;
+        colors.colorMultiplier = 1.25f;
+        colors.normalColor = colors.selectedColor = new Color(.8f, .8f, .8f, .8f);
+        colors.highlightedColor = new Color(1f, 1f, .94f, .8f);
+        colors.pressedColor = new Color(.52f, .58f, .57f, .8f);
+        colors.disabledColor = new Color(.68f, .68f, .68f, .8f);
+        colors.fadeDuration = .12f;
+        bar.targetGraphic = core;
+        bar.colors = colors;
+        bar.transition = Selectable.Transition.ColorTint;
+    }
+
+    static void KeepScrollHitArea(RectTransform rect)
+    {
+        var graphic = rect.GetComponent<Graphic>();
+        if (graphic == null) graphic = rect.gameObject.AddComponent<Image>();
+        graphic.color = Color.clear;
+        graphic.raycastTarget = true;
+    }
+
+    static Image ScrollOrnament(RectTransform rect, Color tint)
+    {
+        var art = rect.gameObject.AddComponent<Image>();
+        art.color = tint;
+        art.raycastTarget = false;
+        return art;
+    }
+
+    static Image ScrollStrip(RectTransform parent, string name, float width, float inset, Color tint)
+    {
+        var rect = MakeRect(name, parent);
+        rect.anchorMin = new Vector2(.5f, 0f);
+        rect.anchorMax = new Vector2(.5f, 1f);
+        rect.sizeDelta = new Vector2(width, -2f * inset);
+        rect.anchoredPosition = Vector2.zero;
+        return ScrollOrnament(rect, tint);
+    }
+
+    static void ScrollDiamonds(RectTransform parent, float diameter, Color tint)
+    {
+        ScrollDiamond(parent, 0f, diameter, tint);
+        ScrollDiamond(parent, 1f, diameter, tint);
+    }
+
+    static void ScrollDiamond(RectTransform parent, float y, float diameter, Color tint)
+    {
+        float side = diameter * .70710678f;
+        var rect = Box("Diamond", parent, 0f, 0f, side, side, .5f, y);
+        rect.pivot = new Vector2(.5f, .5f);
+        rect.localRotation = Quaternion.Euler(0f, 0f, 45f);
+        ScrollOrnament(rect, tint);
     }
 
     // A separate content root keeps every village row, including rows mid-fade.
@@ -136,12 +252,6 @@ public sealed class SymbolStoryControls : MonoBehaviour
             Destroy(old);
         }
         poemId = ScrollPoem.Next(verseRandom, poemId);
-        TMP_Text title = Instantiate(village.dayHeaderPrefab, poemContent, false);
-        title.gameObject.SetActive(true);
-        title.richText = true;
-        title.raycastTarget = false;
-        title.text = "Till You Come Home";
-
         foreach (string paragraph in ScrollPoem.Read(poemId))
         {
             VillageEventView row = Instantiate(village.eventPrefab, poemContent, false);
