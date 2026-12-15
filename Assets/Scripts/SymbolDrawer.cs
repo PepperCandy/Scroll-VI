@@ -1,65 +1,73 @@
-using System.Collections.Generic;
 using UnityEngine;
 
 public class SymbolDrawer : MonoBehaviour
 {
-    public int seed = 0;
-    public float symbolSize = 0.8f;
-    public float lineWidth = 0.06f;
-    // false = grammar, true = turtle
-    public bool useTurtle = false;
+    public int seed;
+    [Range(.07f, .16f)] public float lineWidth = .12f;
+    public bool useTurtle;
+    public Font labelFont;
 
-    Material lineMaterial;
+    Texture2D atlas;
+    GUIStyle label;
+    public static readonly Color Ink = new Color(.18f, .14f, .11f);
+    public static readonly Color Rust = new Color(.55f, .25f, .12f);
 
-    void Start()
-    {
-        lineMaterial = new Material(Shader.Find("Sprites/Default"));
-        Draw();
-    }
+    void Start() => Draw();
 
-    // clears the old symbols and draws all 27 again with the current seed
     public void Draw()
     {
-        foreach (Transform child in transform)
-            Destroy(child.gameObject);
+        if (atlas == null) atlas = SymbolInk.Create(128);
+        SymbolInk.Draw(atlas, seed, useTurtle, Ink, lineWidth);
+    }
 
-        SymbolGrammar grammar = new SymbolGrammar(seed);
-        SymbolTurtle turtle = new SymbolTurtle(seed);
+    void OnDestroy() => Destroy(atlas);
 
-        // draw all 27 numbers, 9 in each row
-        for (int n = 0; n < 27; n++)
+    public void ShowChart(Rect area)
+    {
+        if (Event.current.type != EventType.Repaint || atlas == null) return;
+        if (label == null)
         {
-            float x = (n % 9 - 4) * 1.4f * symbolSize;
-            float y = (1 - n / 9) * 2f * symbolSize;
+            label = new GUIStyle { font = labelFont, alignment = TextAnchor.MiddleCenter };
+            label.normal.textColor = Rust;
+        }
 
-            List<List<Vector2>> strokes = grammar.GetSymbol(n);
-            if (useTurtle)
-                strokes = turtle.GetSymbol(n);
-            DrawSymbol(strokes, new Vector3(x, y, 0), "Symbol " + n);
+        const int columns = 13;
+        float pitch = area.width / columns;
+        float rowHeight = area.height / (useTurtle ? 2 : 4);
+        float size = Mathf.Min(pitch, rowHeight * .76f);
+        label.fontSize = Mathf.RoundToInt(size * .22f);
+        int count = useTurtle ? SymbolInk.TurtleCount : SymbolGrammar.Count;
+        for (int i = 0; i < count; i++)
+        {
+            float x = area.x + (i % columns + .5f) * pitch;
+            float y = area.y + (i / columns + .5f) * rowHeight - size * .62f;
+            ShowGlyph(i, x, y, size);
+            char c = (char)((i < SymbolGrammar.CaseSize ? 'A' : 'a') + i % SymbolGrammar.CaseSize);
+            GUI.Label(new Rect(x - pitch / 2, y + size, pitch, size * .25f), c.ToString(), label);
         }
     }
 
-    void DrawSymbol(List<List<Vector2>> strokes, Vector3 position, string symbolName)
+    public void ShowSample(Rect area, string text)
     {
-        GameObject symbol = new GameObject(symbolName);
-        symbol.transform.SetParent(transform);
-        symbol.transform.localPosition = position;
-
-        for (int i = 0; i < strokes.Count; i++)
+        if (Event.current.type != EventType.Repaint || atlas == null || text.Length == 0) return;
+        float size = Mathf.Min(area.height, area.width / (1 + .8f * (text.Length - 1)));
+        float x = area.center.x - .4f * size * (text.Length - 1);
+        foreach (char c in text)
         {
-            GameObject strokeObject = new GameObject("Stroke " + i);
-            strokeObject.transform.SetParent(symbol.transform, false);
-
-            LineRenderer line = strokeObject.AddComponent<LineRenderer>();
-            line.useWorldSpace = false;
-            line.material = lineMaterial;
-            line.widthMultiplier = lineWidth * symbolSize;
-            line.numCapVertices = 4;
-            line.numCornerVertices = 4;
-
-            line.positionCount = strokes[i].Count;
-            for (int j = 0; j < strokes[i].Count; j++)
-                line.SetPosition(j, strokes[i][j] * symbolSize);
+            int index = SymbolGrammar.Index(c);
+            if (index >= 0)
+                ShowGlyph(useTurtle ? index % SymbolGrammar.CaseSize : index, x, area.center.y - size / 2, size);
+            x += size * .8f;
         }
+    }
+
+    void ShowGlyph(int index, float x, float y, float size)
+    {
+        float w = 1f / SymbolInk.Columns, h = 1f / SymbolInk.Rows;
+        var uv = new Rect(index % SymbolInk.Columns * w, index / SymbolInk.Columns * h, w, h);
+        Color saved = GUI.color;
+        GUI.color = Color.white;
+        GUI.DrawTextureWithTexCoords(new Rect(x - size / 2, y, size, size), atlas, uv);
+        GUI.color = saved;
     }
 }

@@ -1166,7 +1166,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SymbolEncoder
   storyContent: {fileID: 1412771139}
-  seed: 0
+  seed: 422
   useTurtle: 0
   mode: 1
   symbolColor: {r: 0.286, g: 0.235, b: 0.176, a: 1}

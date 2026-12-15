@@ -164,10 +164,10 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2e63424586a62496ca0a42cac83d8ba4, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SymbolDrawer
-  seed: 0
-  symbolSize: 0.8
-  lineWidth: 0.06
-  useTurtle: 1
+  seed: 422
+  lineWidth: 0.12
+  useTurtle: 0
+  labelFont: {fileID: 12800000, guid: ab05bc63ae267ca47a6904e811c0dbd3, type: 3}
 --- !u!114 &11447567
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -181,7 +181,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SymbolGenerateController
   drawer: {fileID: 11447566}
-  interval: 0.5
+  interval: 2
 --- !u!1 &1112867357
 GameObject:
   m_ObjectHideFlags: 0

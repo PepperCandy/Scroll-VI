@@ -23,11 +23,11 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     // extra gap added to spaces between symbol words, 1 = one symbol wide
     public float spaceWidth = 0.6f;
 
-    int cellSize = 64;
-    char dialogStart = (char)0xE100;
-    char dialogEnd = (char)0xE101;
-    // an empty sprite that only takes up room
-    char spaceChar = (char)(0xE000 + 27);
+    const int cellSize = 96;
+    const char dialogStart = '\uE100';
+    const char dialogEnd = '\uE101';
+    const int FirstSymbol = 0xE001;
+    const char spaceChar = (char)(FirstSymbol + SymbolInk.Space);
 
     Texture2D texture;
     TMP_SpriteAsset spriteAsset;
@@ -37,8 +37,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
 
     void Awake()
     {
-        // 4th row stays empty for the space sprite
-        texture = new Texture2D(cellSize * 9, cellSize * 4, TextureFormat.RGBA32, true);
+        texture = SymbolInk.Create(cellSize);
         DrawSymbols();
 
         spriteAsset = ScriptableObject.CreateInstance<TMP_SpriteAsset>();
@@ -47,20 +46,16 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         JsonUtility.FromJsonOverwrite("{\"m_Version\":\"1.1.0\"}", spriteAsset);
         spriteAsset.spriteSheet = texture;
 
-        for (int n = 0; n < 27; n++)
+        for (int n = 0; n <= SymbolInk.Space; n++)
         {
-            int x = (n % 9) * cellSize;
-            int y = (n / 9) * cellSize;
-            // bottom sits a bit under the baseline
-            GlyphMetrics metrics = new GlyphMetrics(cellSize, cellSize, 0, cellSize * 0.85f, cellSize * 1.1f);
+            int x = (n % SymbolInk.Columns) * cellSize;
+            int y = (n / SymbolInk.Columns) * cellSize;
+            float advance = n == SymbolInk.Space ? spaceWidth : .87f;
+            GlyphMetrics metrics = new GlyphMetrics(cellSize, cellSize, 0, cellSize * .8f, cellSize * advance);
             TMP_SpriteGlyph glyph = new TMP_SpriteGlyph((uint)n, metrics, new GlyphRect(x, y, cellSize, cellSize), 1, 0);
             spriteAsset.spriteGlyphTable.Add(glyph);
-            spriteAsset.spriteCharacterTable.Add(new TMP_SpriteCharacter((uint)(0xE000 + n), spriteAsset, glyph));
+            spriteAsset.spriteCharacterTable.Add(new TMP_SpriteCharacter((uint)(FirstSymbol + n), spriteAsset, glyph));
         }
-        GlyphMetrics spaceMetrics = new GlyphMetrics(cellSize, cellSize, 0, cellSize * 0.85f, cellSize * spaceWidth);
-        TMP_SpriteGlyph spaceGlyph = new TMP_SpriteGlyph(27, spaceMetrics, new GlyphRect(0, cellSize * 3, cellSize, cellSize), 1, 0);
-        spriteAsset.spriteGlyphTable.Add(spaceGlyph);
-        spriteAsset.spriteCharacterTable.Add(new TMP_SpriteCharacter(spaceChar, spriteAsset, spaceGlyph));
         spriteAsset.UpdateLookupTables();
 
         Material material = new Material(Shader.Find("TextMeshPro/Sprite"));
@@ -75,7 +70,11 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     void OnDestroy()
     {
         // put the old one back so the tmp settings file isn't changed
-        TMP_Settings.defaultSpriteAsset = oldSpriteAsset;
+        if (TMP_Settings.defaultSpriteAsset == spriteAsset)
+            TMP_Settings.defaultSpriteAsset = oldSpriteAsset;
+        if (spriteAsset != null) Destroy(spriteAsset.material);
+        Destroy(spriteAsset);
+        Destroy(texture);
     }
 
     public override string Encode(string plaintext)
@@ -295,20 +294,21 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             if (mode == 1 && inDialog)
                 change = true;
 
-            char lower = char.ToLowerInvariant(c);
-            if (change && !inTag && lower >= 'a' && lower <= 'z')
+            int index = SymbolGrammar.Index(c);
+            if (change && !inTag && index >= 0)
             {
-                // a = 1 ... z = 26
-                int n = lower - 'a' + 1;
+                // Zero means no hover. Only the legacy turtle cipher folds case.
+                if (useTurtle) index %= SymbolGrammar.CaseSize;
+                int n = index + 1;
                 // TMP characterInfo.index counts source UTF-16 units, including rich text tags.
                 // Use the same advance for symbols and guesses so typing does not move the target.
-                result.Append("<mspace=1.1em>");
+                result.Append("<mspace=0.87em>");
                 if (hovered == n) result.Append(MarkStart);
                 offsets[result.Length] = n;
                 char guess;
                 // Preview never modifies the saved guess.
                 bool reveal = previewOriginal && hovered == n;
-                result.Append(!reveal && guesses.TryGetValue(n, out guess) ? guess : (char)(0xE000 + n));
+                result.Append(!reveal && guesses.TryGetValue(n, out guess) ? guess : (char)(FirstSymbol + index));
                 if (hovered == n) result.Append("</mark>");
                 result.Append("</mspace>");
             }
@@ -332,66 +332,8 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         return result.ToString();
     }
 
-    // 9 x 3 cells, one symbol in each
-    // the sprite asset keeps using the same texture, so the text on screen changes right away
     void DrawSymbols()
     {
-        Color clear = new Color(symbolColor.r, symbolColor.g, symbolColor.b, 0);
-        Color[] pixels = new Color[texture.width * texture.height];
-        for (int i = 0; i < pixels.Length; i++)
-            pixels[i] = clear;
-
-        SymbolGrammar grammar = new SymbolGrammar(seed);
-        SymbolTurtle turtle = new SymbolTurtle(seed);
-
-        for (int n = 0; n < 27; n++)
-        {
-            List<List<Vector2>> strokes = grammar.GetSymbol(n);
-            if (useTurtle)
-                strokes = turtle.GetSymbol(n);
-            DrawCell(pixels, texture.width, n % 9, n / 9, strokes);
-        }
-
-        texture.SetPixels(pixels);
-        texture.Apply(true);
-    }
-
-    void DrawCell(Color[] pixels, int width, int col, int row, List<List<Vector2>> strokes)
-    {
-        // symbols are about -0.9 to 0.9, so that range fills the cell
-        float pixelsPerUnit = cellSize / 1.8f;
-        float radius = lineWidth / 2 * pixelsPerUnit;
-
-        for (int py = 0; py < cellSize; py++)
-        {
-            for (int px = 0; px < cellSize; px++)
-            {
-                Vector2 p = new Vector2((px + 0.5f) / pixelsPerUnit - 0.9f, (py + 0.5f) / pixelsPerUnit - 0.9f);
-
-                float closest = 999;
-                foreach (List<Vector2> stroke in strokes)
-                {
-                    for (int i = 0; i < stroke.Count - 1; i++)
-                        closest = Mathf.Min(closest, DistanceToLine(p, stroke[i], stroke[i + 1]));
-                }
-
-                // soft edge so it doesn't look jagged
-                float alpha = Mathf.Clamp01(radius + 0.5f - closest * pixelsPerUnit);
-                if (alpha > 0)
-                {
-                    int index = (row * cellSize + py) * width + col * cellSize + px;
-                    pixels[index] = new Color(symbolColor.r, symbolColor.g, symbolColor.b, alpha);
-                }
-            }
-        }
-    }
-
-    float DistanceToLine(Vector2 p, Vector2 a, Vector2 b)
-    {
-        Vector2 ab = b - a;
-        float t = 0;
-        if (ab.sqrMagnitude > 0)
-            t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude);
-        return Vector2.Distance(p, a + ab * t);
+        SymbolInk.Draw(texture, seed, useTurtle, symbolColor, lineWidth);
     }
 }
