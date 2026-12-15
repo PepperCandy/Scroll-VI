@@ -24,7 +24,7 @@ public class SymbolGenerateController : MonoBehaviour
     {
         if (!running) return;
         timer += Time.deltaTime;
-        if (timer >= interval) NewSeed();
+        if (timer >= Mathf.Max(4f, interval)) NewSeed();
     }
 
     void NewSeed()

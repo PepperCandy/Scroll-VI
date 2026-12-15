@@ -26,6 +26,23 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     [Header("Three different correct letters")]
     [Range(0.4f, 2f)] public float flashSeconds = 1f;
     public event System.Action<string> ThreeCorrect;
+    public event System.Action LetterWritten;
+    public bool Recording { get; set; }
+    public ulong Confirmed => guesses.Confirmed;
+    public Texture2D Alphabet => texture;
+    public int Hovered => hovered;
+
+    // Reuse the exact ink and stroke order that produced the reading, including seed variations.
+    public void CopyLetter(int id, Color32[] ink, float[] order)
+    {
+        int start = (id - 1) % SymbolInk.Columns * cellSize + (id - 1) / SymbolInk.Columns * cellSize * texture.width;
+        for (int y = 0; y < cellSize; y++)
+        {
+            System.Array.Copy(page.atlas, start, ink, y * cellSize, cellSize);
+            System.Array.Copy(page.order, start, order, y * cellSize, cellSize);
+            start += texture.width;
+        }
+    }
 
     const int cellSize = 96;
     const char dialogStart = '\uE100';
@@ -33,7 +50,9 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     const int FirstSymbol = 0xE001;
     const char spaceChar = (char)(FirstSymbol + SymbolInk.Space);
 
-    Texture2D texture;
+    Texture2D texture, strokes;
+    byte[] orderMap;
+    readonly Dictionary<TMP_Text, ScrollMarks> margins = new Dictionary<TMP_Text, ScrollMarks>();
     TMP_SpriteAsset spriteAsset;
     TMP_SpriteAsset oldSpriteAsset;
     // Only the active page is rendered. Each page owns its source strings and symbol
@@ -43,6 +62,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         public int seed, mode;
         public bool turtle;
         public Color32[] atlas;
+        public float[] order;
         public ScrollGuesses guesses;
         public readonly Dictionary<TMP_Text, string> originals = new Dictionary<TMP_Text, string>();
         public readonly Dictionary<TMP_Text, Dictionary<int, int>> offsets =
@@ -74,6 +94,12 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         poem = new Page(DifferentSeed(seed, seed), useTurtle, 0);
         page = story;
         texture = SymbolInk.Create(cellSize);
+        strokes = new Texture2D(texture.width, texture.height, TextureFormat.R8, false, true)
+        {
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Point
+        };
+        orderMap = new byte[texture.width * texture.height];
         DrawSymbols();
 
         spriteAsset = ScriptableObject.CreateInstance<TMP_SpriteAsset>();
@@ -94,8 +120,9 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         }
         spriteAsset.UpdateLookupTables();
 
-        Material material = new Material(Shader.Find("TextMeshPro/Sprite"));
+        Material material = new Material(Resources.Load<Shader>("Folio/Stroke"));
         material.SetTexture("_MainTex", texture);
+        material.SetTexture("_OrderTex", strokes);
         spriteAsset.material = material;
 
         // tmp looks here when the font doesn't have a char
@@ -114,6 +141,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             Destroy(spriteAsset);
         }
         if (texture != null) Destroy(texture);
+        if (strokes != null) Destroy(strokes);
     }
 
     public override string Encode(string plaintext)
@@ -133,6 +161,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             if (entry.Key == null) expired.Add(entry.Key);
         foreach (var old in expired)
         {
+            margins.Remove(old);
             originals.Remove(old);
             symbolOffsets.Remove(old);
             page.letterMasks.Remove(old);
@@ -159,7 +188,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         celebrate = false;
         if (mode == 2 || !isActiveAndEnabled || page == null) return false;
         if (!guesses.CheckComplete(activeLetters, Time.unscaledTime, out celebrate)) return false;
-        if (celebrate) RefreshStory();
+        if (celebrate) UpdateMarks();
         return true;
     }
 
@@ -185,11 +214,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             useTurtle = page.turtle;
             // Reuse the page's ink when returning to a reading.
             if (page.atlas == null) DrawSymbols();
-            else
-            {
-                texture.SetPixels32(page.atlas);
-                texture.Apply(true);
-            }
+            else UploadInk();
         }
         storyContent = content;
         BindInput();
@@ -237,8 +262,6 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     int hovered;
     TMP_Text hoveredRow;
     int hoveredIndex = -1;
-    bool previewOriginal;
-    const string MarkStart = "<mark=#FFD34F88>";
 
     void Start() { BindInput(); }
 
@@ -253,6 +276,12 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     void Update()
     {
         bool redraw = guesses.Tick(Time.unscaledTime, flashSeconds);
+        if (Recording)
+        {
+            if (hovered != 0) ClearPointer();
+            if (redraw) UpdateMarks();
+            return;
+        }
         var mouse = UnityEngine.InputSystem.Mouse.current;
         int id = 0;
         TMP_Text hitRow = null;
@@ -260,12 +289,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         if (mode != 2 && Application.isFocused && mouse != null && !mouse.leftButton.isPressed)
             id = PickSymbol(mouse.position.ReadValue(), out hitRow, out hitIndex);
 
-        int previous = hovered;
-        // A typed guess stays visible until the pointer enters another cell.
-        // Use the visible character index, which stays stable when TMP tags change.
-        bool wasPreviewing = previewOriginal;
-        if (id != hovered || hitRow != hoveredRow || hitIndex != hoveredIndex)
-            previewOriginal = id != 0 && guesses.Get(id) != 0 && !guesses.Flashing(id);
+        bool moved = id != hovered || hitRow != hoveredRow || hitIndex != hoveredIndex;
         hoveredRow = hitRow;
         hoveredIndex = hitIndex;
         hovered = id;
@@ -286,7 +310,9 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
                     var key = (UnityEngine.InputSystem.Key)((int)UnityEngine.InputSystem.Key.A + i);
                     if (!keyboard[key].wasPressedThisFrame) continue;
                     char letter = (char)((keyboard.shiftKey.isPressed ? 'A' : 'a') + i);
+                    if (guesses.Get(id) == letter) break;
                     string batch = guesses.Set(id, letter, Time.unscaledTime);
+                    LetterWritten?.Invoke();
                     if (batch != null)
                     {
                         redraw = true;   // include all occurrences, including earlier days
@@ -297,10 +323,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
                 }
             }
         }
-        if (edited) previewOriginal = false;
-        if (redraw) RefreshStory();
-        else if (previous != hovered || edited || wasPreviewing != previewOriginal)
-            RefreshStory(previous, hovered);
+        if (moved || edited || redraw) UpdateMarks(edited ? id : 0);
     }
 
     int PickSymbol(Vector2 point, out TMP_Text hitRow, out int hitIndex)
@@ -312,8 +335,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         RectTransform viewport = scroll.viewport != null ? scroll.viewport : (RectTransform)scroll.transform;
         if (!RectTransformUtility.RectangleContainsScreenPoint(viewport, point, cam)) return 0;
 
-        // Rows deliberately ignore pointer raycasts. Use TMP's laid-out cells, including
-        // the side bearings of narrow letters, so a replacement stays easy to edit.
+        // Include the space below the ink where the player's letter is written.
         foreach (var pair in symbolOffsets)
         {
             TMP_Text row = pair.Key;
@@ -321,19 +343,19 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             RectTransform rect = row.rectTransform;
             Vector2 local;
             if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(rect, point, cam, out local)
-                || !rect.rect.Contains(local)) continue;
+                || local.y < rect.rect.yMin - row.fontSize || local.y > rect.rect.yMax) continue;
             var info = row.textInfo;
             for (int i = 0; i < info.characterCount; i++)
             {
                 var ch = info.characterInfo[i];
                 if (!ch.isVisible) continue;
-                var line = info.lineInfo[ch.lineNumber];
-                if (local.y < line.descender || local.y > line.ascender) continue;
+                float y = (ch.bottomLeft.y + ch.topRight.y) * .5f;
+                if (local.y < y - row.fontSize * 1.12f || local.y > y + row.fontSize * .62f) continue;
                 float left = i > 0 && info.characterInfo[i - 1].lineNumber == ch.lineNumber
                     ? info.characterInfo[i - 1].xAdvance : ch.origin;
                 if (local.x < left || local.x >= ch.xAdvance) continue;
                 int id;
-                if (pair.Value.TryGetValue(ch.index, out id))
+                if (pair.Value.TryGetValue(ch.index, out id) && margins[row].Visible(i))
                 {
                     hitRow = row;
                     hitIndex = i;
@@ -349,14 +371,12 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         hovered = 0;
         hoveredRow = null;
         hoveredIndex = -1;
-        previewOriginal = false;
+        UpdateMarks();
     }
 
     void OnDisable()
     {
-        int previous = hovered;
         ClearPointer();
-        if (previous != 0 && page != null) RefreshStory(previous, 0);
     }
 
     void ResetAlphabet(bool redraw)
@@ -367,16 +387,18 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         RefreshStory();
     }
 
-    void RefreshStory(int oldId = 0, int newId = 0)
+    void UpdateMarks(int edited = 0)
+    {
+        if (page == null) return;
+        foreach (var row in originals.Keys)
+            if (row != null && margins.TryGetValue(row, out var marks))
+                marks.Focus(hovered, row == hoveredRow ? hoveredIndex : -1, edited);
+    }
+
+    void RefreshStory()
     {
         foreach (var pair in originals)
-        {
-            if (pair.Key == null) continue;
-            var offsets = symbolOffsets[pair.Key];
-            if ((oldId != 0 || newId != 0) &&
-                !offsets.ContainsValue(oldId) && !offsets.ContainsValue(newId)) continue;
-            pair.Key.text = ChangeText(pair.Key, pair.Value);
-        }
+            if (pair.Key != null) pair.Key.text = ChangeText(pair.Key, pair.Value);
     }
 
     bool IsVillageNotice(TMP_Text row, string text)
@@ -437,24 +459,9 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
                 if (useTurtle) index %= SymbolGrammar.CaseSize;
                 int n = index + 1;
                 letterMask |= 1UL << n;
-                // Use the same advance for symbols and guesses so typing does not move the target.
                 result.Append("<mspace=0.87em>");
-                char guess = guesses.Get(n);
-                bool pulse = guesses.Flashing(n);
-                bool highlight = hovered == n && !pulse;
-                bool preview = previewOriginal && highlight;
-                bool italic = !preview && guesses.Italic(n);
-                if (highlight) result.Append(MarkStart);
-                if (pulse)
-                    result.Append(guesses.Lit(n) ? "<mark=#FFCC55DD><color=#5A260A>" : "<color=#5A260A44>");
-                if (italic) result.Append("<i>");
-                // TMP_TextInfo indexes the tagged UTF-16 source, not the visible characters.
                 offsets[result.Length] = n;
-                result.Append(!preview && guess != 0 ? guess : (char)(FirstSymbol + index));
-                if (italic) result.Append("</i>");
-                if (pulse)
-                    result.Append(guesses.Lit(n) ? "</color></mark>" : "</color>");
-                if (highlight) result.Append("</mark>");
+                result.Append((char)(FirstSymbol + index));
                 result.Append("</mspace>");
             }
             else if (change && !inTag && c == ' ')
@@ -473,14 +480,36 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         }
         // Enable TMP formatting only for rows with encoded letters.
         page.letterMasks[row] = letterMask;
-        if (offsets.Count > 0 && !row.richText) row.richText = true;
+        if (offsets.Count > 0)
+        {
+            row.richText = true;
+            if (!margins.TryGetValue(row, out var marks))
+            {
+                var rect = Folio.Box("Annotations", row.transform, 0, 0, 0, 0);
+                rect.pivot = row.rectTransform.pivot;
+                Folio.Stretch(rect);
+                marks = rect.gameObject.AddComponent<ScrollMarks>();
+                margins.Add(row, marks);
+            }
+            marks.Bind(row, scroll.viewport, offsets, guesses, useTurtle);
+        }
+        else if (margins.TryGetValue(row, out var prior)) prior.enabled = false;
         return result.ToString();
     }
 
     void DrawSymbols()
     {
         if (page.atlas == null) page.atlas = new Color32[texture.width * texture.height];
-        SymbolInk.Paint(page.atlas, cellSize, seed, useTurtle, symbolColor, lineWidth);
+        if (page.order == null) page.order = new float[page.atlas.Length];
+        SymbolInk.Paint(page.atlas, cellSize, seed, useTurtle, symbolColor, lineWidth, page.order);
+        UploadInk();
+    }
+
+    void UploadInk()
+    {
+        SymbolInk.StrokeOrder(page.atlas, page.order, cellSize, orderMap);
+        strokes.SetPixelData(orderMap, 0);
+        strokes.Apply(false);
         texture.SetPixels32(page.atlas);
         texture.Apply(true);
     }

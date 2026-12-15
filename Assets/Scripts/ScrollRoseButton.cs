@@ -63,8 +63,7 @@ public sealed class ScrollRoseButton : MonoBehaviour, IPointerEnterHandler, IPoi
         if (landed) root.anchoredPosition = LandingPoint();
     }
 
-    // Anchors at the lower-right corner. The bottom strip stays below the text viewport.
-    Vector2 LandingPoint() { return new Vector2(-100f * scale, 46f); }
+    Vector2 LandingPoint() { return new Vector2(64f * scale, 55f * scale); }
 
     void Update()
     {
@@ -86,7 +85,7 @@ public sealed class ScrollRoseButton : MonoBehaviour, IPointerEnterHandler, IPoi
         float breeze = Mathf.Sin(Mathf.PI * t);
         float descent = t * t * (3f - 2f * t);
         float y = Mathf.Lerp(canvas.rect.height + 55f, end.y, descent);
-        float x = Mathf.Lerp(-85f * scale, end.x, t * t) +
+        float x = Mathf.Lerp(85f * scale, end.x, t * t) +
             scale * breeze * (21f * Mathf.Sin(phase) + 4f * Mathf.Sin(phase * 2));
         float angle = 21f * Mathf.Cos(phase) * breeze - 27f * (1f - t);
         root.anchoredPosition = new Vector2(x, y);

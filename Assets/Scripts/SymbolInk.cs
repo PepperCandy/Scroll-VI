@@ -26,7 +26,34 @@ public static class SymbolInk
         texture.Apply();
     }
 
-    public static void Paint(Color32[] pixels, int size, int seed, bool useTurtle, Color32 ink, float width)
+    // Rank only inked texels so a pen lift never pauses the drawing.
+    public static void StrokeOrder(Color32[] ink, float[] travel, int size, byte[] order)
+    {
+        var keys = new float[size * size];
+        var indices = new int[keys.Length];
+        System.Array.Clear(order, 0, order.Length);
+        for (int cell = 0; cell < SymbolGrammar.Count; ++cell)
+        {
+            int origin = cell % Columns * size + cell / Columns * size * size * Columns;
+            int count = 0;
+            for (int y = 0; y < size; ++y)
+            {
+                int row = origin + y * size * Columns;
+                for (int i = row; i < row + size; ++i)
+                {
+                    if (ink[i].a == 0) continue;
+                    indices[count] = i;
+                    keys[count++] = travel[i];
+                }
+            }
+            System.Array.Sort(keys, indices, 0, count);
+            for (int i = 0; i < count; ++i)
+                order[indices[i]] = (byte)(1 + 254 * i / count);
+        }
+    }
+
+    public static void Paint(Color32[] pixels, int size, int seed, bool useTurtle, Color32 ink, float width,
+        float[] order = null)
     {
         Color32 paper = new Color32(ink.r, ink.g, ink.b, 0);
         for (int i = 0; i < pixels.Length; i++) pixels[i] = paper;
@@ -37,8 +64,11 @@ public static class SymbolInk
         {
             var turtle = new SymbolTurtle(seed);
             for (int i = 0; i < TurtleCount; i++)
+            {
+                float travel = 0;
                 foreach (var path in turtle.GetSymbol(i + 1))
-                    TurtleStroke(pixels, Offset(i), size, ink.a, path, width * size / 3.6f);
+                    travel = TurtleStroke(pixels, Offset(i), size, ink.a, path, width * size / 3.6f, order, travel);
+            }
             return;
         }
 
@@ -55,7 +85,7 @@ public static class SymbolInk
             for (int i = first; i < SymbolGrammar.Count; i += workers)
             {
                 int key = unchecked(seed * (SymbolGrammar.Count + 1) + i);
-                quill.Draw(grammar.GetSymbol(i), pixels, Offset(i), Columns * size, ink, key);
+                quill.Draw(grammar.GetSymbol(i), pixels, Offset(i), Columns * size, ink, key, order);
             }
         }
         if (workers == 1) PaintCells(0);
@@ -249,7 +279,8 @@ public static class SymbolInk
         }
     }
 
-    static void TurtleStroke(Color32[] pixels, int offset, int size, byte opacity, List<Vector2> path, float radius)
+    static float TurtleStroke(Color32[] pixels, int offset, int size, byte opacity, List<Vector2> path,
+        float radius, float[] order, float travel)
     {
         Vector2 center = new Vector2(size * .5f, size * .5f);
         Vector2 a = center + path[0] * (size / 1.8f);
@@ -274,10 +305,14 @@ public static class SymbolInk
                     v -= d.y * t;
                     float edge = radius - Mathf.Sqrt(u * u + v * v);
                     byte alpha = (byte)(opacity * Mathf.Clamp01(edge + .5f));
-                    if (alpha > pixels[row + x].a) pixels[row + x].a = alpha;
+                    if (alpha <= pixels[row + x].a) continue;
+                    pixels[row + x].a = alpha;
+                    if (order != null) order[row + x] = travel + t;
                 }
             }
             a = b;
+            travel += span;
         }
+        return travel;
     }
 }

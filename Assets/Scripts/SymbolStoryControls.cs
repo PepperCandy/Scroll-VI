@@ -2,6 +2,7 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 using VillageScroll;
+using static Folio;
 
 // Runs after VillageController.Start has created the first (empty) simulation.
 // This lives on GameManager, never on either scroll page.
@@ -19,19 +20,15 @@ public sealed class SymbolStoryControls : MonoBehaviour
     [Min(0.5f)] public float noticeSeconds = 2.6f;
 
     [Header("Completion rose")]
-    [Tooltip("Leave empty for the bundled rose. In Play Mode, use Tools > Scroll VI > Preview Rose (Play Mode).")]
-    public Texture2D roseTexture;
     [Range(1f, 12f)] public float roseFallSeconds = 4.8f;
     [Range(48f, 86f)] public float roseSize = 86f;
 
     [Header("Music")]
-    [Tooltip("Leave empty for Evening Air. The note only mutes this music source.")]
     public AudioClip musicClip;
     [Range(0, 1)] public float musicVolume = .42f;
     public bool startMuted;
 
     [Header("Optional UI - leave empty for the built-in toolbar")]
-    public Button readingButton;
     public Button cipherButton;
     public Button methodButton;
     public Button seedButton;
@@ -39,18 +36,17 @@ public sealed class SymbolStoryControls : MonoBehaviour
     public TMP_Text seedLabel;
     public TMP_Text feedbackLabel;
 
-    [Header("Parchment toolbar")]
-    public bool skinButtons = true;
+    [Header("Manuscript")]
     public TMP_FontAsset buttonFont;
-    public Color ink = new Color32(39, 70, 63, 255);
-    public Color wine = new Color32(119, 50, 46, 255);
-    public Color gold = new Color32(221, 178, 100, 255);
-    public Color ivory = new Color32(255, 241, 201, 255);
+    [Min(240)] public int pixelHeight = 520;
+    Folio folio;
+    CipherNotebook notebook;
+    RectTransform reader;
 
     ScrollRect scroll;
     readonly System.Collections.Generic.List<VillageClickArea> pausedClickAreas =
         new System.Collections.Generic.List<VillageClickArea>();
-    RectTransform villageContent, poemContent, toolbar, footer;
+    RectTransform villageContent, poemContent, toolbar;
     RectTransform musicRoot;
     AudioSource music;
     ScrollNoteGlyph musicIcon;
@@ -60,15 +56,12 @@ public sealed class SymbolStoryControls : MonoBehaviour
     string lastTriple;
     int lastTripleFrame = -1;
     float previewUntil;
-    TMP_Text readingText, cipherText, methodText;
+    TMP_Text cipherText;
     readonly System.Random verseRandom = new System.Random(System.Guid.NewGuid().GetHashCode());
     int poemId = -1;
     float villageTop = 1, poemTop = 1, noticeUntil;
     bool ready, readingPoem;
     string previousHint;
-    const float BarWidth = 1040f;
-    const float FooterWidth = 720f;
-
     void Start()
     {
         if (encoder == null) encoder = GetComponent<SymbolEncoder>();
@@ -92,10 +85,15 @@ public sealed class SymbolStoryControls : MonoBehaviour
         if (village.dialogueEncoder != encoder)
             Debug.LogWarning("Assign GameManager's SymbolEncoder to Village Controller > Dialogue Encoder for dialogue encryption.", this);
         if (buttonFont == null) buttonFont = village.dayHeaderPrefab.font;
+        folio = canvas.gameObject.AddComponent<Folio>();
+        folio.Bind(buttonFont, pixelHeight);
         SetupReadingScroll();
         CreateToolbar();
         CreateRose();
         CreateMusic();
+        notebook = canvas.gameObject.AddComponent<CipherNotebook>();
+        notebook.Bind(folio, encoder, ReadPoem, RestartReading);
+        notebook.Mute(startMuted);
         FitBars();
         encoder.ThreeCorrect += ShowTriple;
         encoder.SelectPage(false, villageContent);
@@ -135,95 +133,51 @@ public sealed class SymbolStoryControls : MonoBehaviour
 
     void SkinReadingScroll(Scrollbar bar)
     {
-        RectTransform track = (RectTransform)bar.transform;
-        RectTransform handle = bar.handleRect;
-        // Recover the bottom space reserved for the former horizontal scrollbar.
-        if (track.anchorMin.y == 0f && track.anchorMax.y == 1f)
-            track.offsetMin = new Vector2(track.offsetMin.x, 0f);
-
-        // The native track and Handle retain their full hit areas, drag logic,
-        // and VillageClickArea. Only their artwork is replaced.
+        var track = (RectTransform)bar.transform;
+        var handle = bar.handleRect;
+        track.anchorMin = new Vector2(1, 0);
+        track.anchorMax = Vector2.one;
+        track.pivot = new Vector2(1, .5f);
+        track.sizeDelta = new Vector2(32, -30);
+        track.anchoredPosition = Vector2.zero;
         bar.transition = Selectable.Transition.None;
-        if (bar.targetGraphic != null) bar.targetGraphic.color = Color.clear;
-        KeepScrollHitArea(track);
-        KeepScrollHitArea(handle);
-
-        Color edge = new Color32(71, 46, 27, 255);
-        Color bronze = Color.Lerp(edge, gold, .30f);
-        Color glint = Color.Lerp(gold, ivory, .42f);
-        var rail = ScrollStrip(track, "Bronze rule", 2.2f, 5f, bronze);
-        rail.rectTransform.SetAsFirstSibling();
-        ScrollStrip(rail.rectTransform, "Fine gold line", .8f, 0f, gold);
-        ScrollDiamonds(rail.rectTransform, 6f, bronze);
-        ScrollDiamonds(rail.rectTransform, 3.3f, glint);
-
-        // The two pointed ends fit even at the scene's minimum handle height (20).
-        var rim = ScrollStrip(handle, "Ink outline", 10f, 5f, edge);
-        ScrollDiamonds(rim.rectTransform, 10f, edge);
-        var trim = ScrollStrip(rim.rectTransform, "Gold leaf", 8f, .4f, gold);
-        ScrollDiamonds(trim.rectTransform, 8f, gold);
-        var core = ScrollStrip(trim.rectTransform, "Green ribbon", 6f, .65f, ink);
-        ScrollDiamond(core.rectTransform, .5f, 4.4f, glint);
-
-        // Tint the ribbon, never the default Unity sprite. Selected stays green.
-        var colors = ColorBlock.defaultColorBlock;
-        colors.colorMultiplier = 1.25f;
-        colors.normalColor = colors.selectedColor = new Color(.8f, .8f, .8f, .8f);
-        colors.highlightedColor = new Color(1f, 1f, .94f, .8f);
-        colors.pressedColor = new Color(.52f, .58f, .57f, .8f);
-        colors.disabledColor = new Color(.68f, .68f, .68f, .8f);
-        colors.fadeDuration = .12f;
-        bar.targetGraphic = core;
-        bar.colors = colors;
+        track.GetComponent<Image>().color = Color.clear;
+        handle.GetComponent<Image>().color = Color.clear;
+        var rail = Box("Gilt edge", track, 0, 0, 4, 0);
+        rail.anchorMin = new Vector2(.5f, 0);
+        rail.anchorMax = new Vector2(.5f, 1);
+        rail.SetAsFirstSibling();
+        Rule(rail, Red);
+        var line = Box("Highlight", rail, 0, 0, 2, 0);
+        line.anchorMin = rail.anchorMin;
+        line.anchorMax = rail.anchorMax;
+        Rule(line, new Color32(255, 219, 136, 255));
+        folio.Cut(Box("Finial", rail, 0, 1, 23, 33, .5f, 1), 273, 66, 26, 41);
+        var foot = Box("Finial", rail, 0, -1, 23, 33, .5f, 0);
+        foot.localRotation = Quaternion.Euler(0, 0, 180);
+        folio.Cut(foot, 273, 66, 26, 41);
+        var grip = folio.Cut(Box("Grip", handle, 0, 0, 22, 62), 274, 112, 24, 70);
+        grip.raycastTarget = true;
+        bar.targetGraphic = grip;
         bar.transition = Selectable.Transition.ColorTint;
+        var colors = ColorBlock.defaultColorBlock;
+        colors.highlightedColor = new Color(1, .86f, .58f);
+        colors.pressedColor = new Color(.83f, .61f, .31f);
+        bar.colors = colors;
     }
 
-    static void KeepScrollHitArea(RectTransform rect)
+    static void Rule(RectTransform r, Color color)
     {
-        var graphic = rect.GetComponent<Graphic>();
-        if (graphic == null) graphic = rect.gameObject.AddComponent<Image>();
-        graphic.color = Color.clear;
-        graphic.raycastTarget = true;
-    }
-
-    static Image ScrollOrnament(RectTransform rect, Color tint)
-    {
-        var art = rect.gameObject.AddComponent<Image>();
-        art.color = tint;
-        art.raycastTarget = false;
-        return art;
-    }
-
-    static Image ScrollStrip(RectTransform parent, string name, float width, float inset, Color tint)
-    {
-        var rect = MakeRect(name, parent);
-        rect.anchorMin = new Vector2(.5f, 0f);
-        rect.anchorMax = new Vector2(.5f, 1f);
-        rect.sizeDelta = new Vector2(width, -2f * inset);
-        rect.anchoredPosition = Vector2.zero;
-        return ScrollOrnament(rect, tint);
-    }
-
-    static void ScrollDiamonds(RectTransform parent, float diameter, Color tint)
-    {
-        ScrollDiamond(parent, 0f, diameter, tint);
-        ScrollDiamond(parent, 1f, diameter, tint);
-    }
-
-    static void ScrollDiamond(RectTransform parent, float y, float diameter, Color tint)
-    {
-        float side = diameter * .70710678f;
-        var rect = Box("Diamond", parent, 0f, 0f, side, side, .5f, y);
-        rect.pivot = new Vector2(.5f, .5f);
-        rect.localRotation = Quaternion.Euler(0f, 0f, 45f);
-        ScrollOrnament(rect, tint);
+        var line = r.gameObject.AddComponent<Image>();
+        line.raycastTarget = false;
+        line.color = color;
     }
 
     // A separate content root keeps every village row, including rows mid-fade.
     // Changing pages never starts another simulation.
     RectTransform MakePoemPage()
     {
-        RectTransform root = MakeRect("Poem Content", villageContent.parent);
+        RectTransform root = Box("Poem Content", villageContent.parent, 0, 0, 0, 0);
         root.anchorMin = new Vector2(0,1);
         root.anchorMax = new Vector2(1,1);
         root.pivot = new Vector2(.5f,1);
@@ -234,8 +188,8 @@ public sealed class SymbolStoryControls : MonoBehaviour
         layout.childForceExpandHeight = false;
         layout.childForceExpandWidth = true;
         layout.childAlignment = TextAnchor.UpperLeft;
-        layout.spacing = 24;
-        layout.padding = new RectOffset(0, 0, 4, 14);
+        layout.spacing = 32;
+        layout.padding = new RectOffset(0, 0, 6, 39);
         var fitter = root.gameObject.AddComponent<ContentSizeFitter>();
         fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
         fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
@@ -259,6 +213,10 @@ public sealed class SymbolStoryControls : MonoBehaviour
             const char curly = (char)0x2019, straight = (char)0x27;
             bool fallback = row.bodyText.font != null && !row.bodyText.font.HasCharacter(curly);
             row.Bind(fallback ? paragraph.Replace(curly, straight) : paragraph, null);
+            row.bodyText.font = buttonFont;
+            row.bodyText.fontSize = 39;
+            row.bodyText.lineSpacing = 85;
+            row.bodyText.color = Brown;
             row.gameObject.SetActive(true);
             row.SetOpacity(1f);
         }
@@ -322,10 +280,21 @@ public sealed class SymbolStoryControls : MonoBehaviour
         RefreshUI();
     }
 
+    void ReadPoem()
+    {
+        if (!readingPoem) return;
+        if (encoder.mode != 2) CycleCipher();
+        RestoreTop(1f);
+    }
+
     public void RestartReading()
     {
         if (!ready || !isActiveAndEnabled) return;
-        if (readingPoem) GeneratePoem();
+        if (readingPoem)
+        {
+            if (encoder.mode == 2) encoder.NextMode();
+            GeneratePoem();
+        }
         else village.RestartGame(); // back to empty Day 0; the next parchment click creates Day 1
         encoder.RestartCurrent(freshCipherOnRestart);
         encoder.SyncText();
@@ -362,12 +331,11 @@ public sealed class SymbolStoryControls : MonoBehaviour
         lastTripleFrame = -1;
         solved = false;
         if (rose != null) rose.Hide();
-        readingText.text = readingPoem ? "To Village" : "To Poem";
-        cipherText.text = encoder.mode == 0 ? "Cipher / All" :
-            encoder.mode == 1 ? "Cipher / Dialog" : "Cipher / Off";
-        methodText.text = encoder.useTurtle ? "Turtle" : "Grammar";
+        notebook.ResetPage();
+        cipherText.text = encoder.mode == 0 ? "Cipher: All" :
+            encoder.mode == 1 ? "Cipher: Dialog" : "Cipher: Off";
         // This number belongs to the glyph generator. Text generation has its own random state.
-        seedLabel.text = "Cipher Seed " + encoder.seed;
+        seedLabel.text = "Seed " + encoder.seed;
         noticeUntil = 0;
         previousHint = null;
         UpdateHint();
@@ -379,7 +347,7 @@ public sealed class SymbolStoryControls : MonoBehaviour
         lastTripleFrame = Time.frameCount;
         noticeUntil = Time.unscaledTime + Mathf.Max(noticeSeconds, encoder.flashSeconds);
         previousHint = null;
-        feedbackLabel.text = "Three letters correct!     " + letters;
+        feedbackLabel.text = "Three Letters Correct!     " + letters;
     }
 
     void UpdateHint()
@@ -387,16 +355,16 @@ public sealed class SymbolStoryControls : MonoBehaviour
         if (Time.unscaledTime < noticeUntil) return;
         string hint;
         if (solved) hint = readingPoem
-            ? "Poem deciphered!    Click the rose to begin again."
-            : "All symbols deciphered!    Read on or click the rose to restart.";
-        else if (!readingPoem && village.Error != null) hint = "Check the village settings in the Console.";
+            ? "Scroll Deciphered!    Click The Seal To Begin Again."
+            : "All Symbols Deciphered!    Read On Or Click The Seal To Restart.";
+        else if (!readingPoem && village.Error != null) hint = "Check The Village Settings In The Console.";
         else if (!readingPoem && village.Simulation != null && village.Simulation.Day == 0)
-            hint = "Click the parchment to begin Day 1.";
+            hint = "Click The Parchment To Begin Day 1.";
         else if (encoder.mode != 2)
             hint = encoder.useTurtle
-                ? "Hover a symbol and type a letter.    Backspace clears a guess."
-                : "Hover and type.    Shift for capitals.    Backspace clears a guess.";
-        else hint = readingPoem ? "Restart to read another poem." : "Click the parchment for the next day.";
+                ? "Hover A Symbol And Type A Letter.    Backspace Clears A Guess."
+                : "Hover And Type.    Shift For Capitals.    Backspace Clears A Guess.";
+        else hint = readingPoem ? "Choose New Scroll To Begin Again." : "Click The Parchment For The Next Day.";
         if (hint == previousHint) return;
         previousHint = hint;
         feedbackLabel.text = hint;
@@ -405,11 +373,16 @@ public sealed class SymbolStoryControls : MonoBehaviour
     void LateUpdate()
     {
         if (!ready) return;
+        if (!notebook.Writing) CheckReading();
+        notebook.Tick();
+        if (notebook.Writing) scroll.StopMovement();
         FitBars();
-        CheckReading();
         UpdateHint();
-        if (music != null && !music.mute && music.volume != musicVolume)
-            music.volume = Mathf.MoveTowards(music.volume, musicVolume, Time.unscaledDeltaTime * 1.4f);
+        if (music != null && !music.mute)
+        {
+            float volume = notebook.Writing ? musicVolume * .32f : musicVolume;
+            music.volume = Mathf.MoveTowards(music.volume, volume, Time.unscaledDeltaTime * 1.4f);
+        }
     }
 
     void CheckReading()
@@ -427,9 +400,10 @@ public sealed class SymbolStoryControls : MonoBehaviour
             rose.Hide();
             return;
         }
-        rose.Show(animate, roseFallSeconds, bottomScale);
+        rose.Show(animate && !readingPoem, roseFallSeconds, bottomScale);
+        if (animate && readingPoem) notebook.FinishPoem();
         if (!animate) return;
-        string message = readingPoem ? "You deciphered the poem!" : "You deciphered the village chronicle!";
+        string message = readingPoem ? "Scroll Deciphered!" : "You Deciphered The Village Chronicle!";
         // If the very last guess also completed a trio, preserve both rewards.
         if (lastTripleFrame == Time.frameCount) message += "     " + lastTriple;
         feedbackLabel.text = message;
@@ -470,252 +444,133 @@ public sealed class SymbolStoryControls : MonoBehaviour
         previousHint = null;
         noticeUntil = Time.unscaledTime + roseFallSeconds;
         previewUntil = noticeUntil + 15f;
-        feedbackLabel.text = "Rose preview";
+        feedbackLabel.text = "Rose Preview";
         rose.Show(true, roseFallSeconds, bottomScale);
     }
 #endif
 
-    static RectTransform MakeRect(string name, Transform parent)
-    {
-        var go = new GameObject(name, typeof(RectTransform));
-        go.layer = parent.gameObject.layer;
-        var r = (RectTransform)go.transform;
-        r.SetParent(parent, false);
-        return r;
-    }
-
-    static void Stretch(RectTransform r, float padding)
-    {
-        r.anchorMin = Vector2.zero;
-        r.anchorMax = Vector2.one;
-        r.offsetMin = new Vector2(padding, 0);
-        r.offsetMax = new Vector2(-padding, 0);
-    }
-
-    static RectTransform Box(string name, Transform parent, float x, float y, float width,
-        float height, float anchorX, float anchorY)
-    {
-        RectTransform r = MakeRect(name, parent);
-        r.anchorMin = r.anchorMax = new Vector2(anchorX, anchorY);
-        r.pivot = new Vector2(anchorX, anchorY);
-        r.sizeDelta = new Vector2(width, height);
-        r.anchoredPosition = new Vector2(x, y);
-        return r;
-    }
-
     void FitBars()
     {
-        var rect = canvas as RectTransform;
-        if (rect == null) return;
-        float width = Mathf.Max(1, rect.rect.width - 20);
-        float top = Mathf.Min(1f, width / BarWidth);
-        // Keep the footer clear of both corner buttons even on a narrow Game view.
-        float lower = Mathf.Min(1f, width / (FooterWidth + 350f));
-        bottomScale = lower;
-        if (toolbar.localScale.x != top) toolbar.localScale = new Vector3(top, top, 1);
-        if (footer.localScale.x != lower) footer.localScale = new Vector3(lower, lower, 1);
-        if (musicRoot != null && musicRoot.localScale.x != lower)
-        {
-            musicRoot.localScale = new Vector3(lower, lower, 1);
-            musicRoot.anchoredPosition = new Vector2(95f * lower, 44f);
-        }
-        if (rose != null && rose.gameObject.activeSelf) rose.Fit(lower);
-    }
-
-    TMP_Text MakeLabel(RectTransform parent, float size, float padding)
-    {
-        var rect = MakeRect("Label", parent);
-        Stretch(rect, padding);
-        var label = rect.gameObject.AddComponent<TextMeshProUGUI>();
-        if (buttonFont != null) label.font = buttonFont;
-        label.fontSize = size;
-        label.fontSizeMin = 12;
-        label.fontSizeMax = size;
-        label.enableAutoSizing = true;
-        label.textWrappingMode = TextWrappingModes.NoWrap;
-        label.alignment = TextAlignmentOptions.Center;
-        label.color = ivory;
-        label.raycastTarget = false;
-        return label;
-    }
-
-    ScrollPlaque AddSkin(RectTransform parent, Color fill, bool clickable)
-    {
-        RectTransform r = MakeRect("Gilt frame", parent);
-        r.SetAsFirstSibling();
-        Stretch(r, 0);
-        var plate = r.gameObject.AddComponent<ScrollPlaque>();
-        plate.Style(fill, gold, true);
-        plate.raycastTarget = clickable;
-        return plate;
+        Rect screen = ((RectTransform)canvas).rect;
+        float unit = Mathf.Min(screen.height / 720, screen.width / 1040);
+        float available = screen.width - notebook.Width;
+        float width = Mathf.Min(1110, screen.width / unit - 160);
+        float scale = Mathf.Min(unit, (available - 38 * unit) / width);
+        bottomScale = unit;
+        reader.sizeDelta = new Vector2(width, screen.height / unit);
+        reader.localScale = Vector3.one * scale;
+        reader.anchoredPosition = new Vector2(-notebook.Width * .5f + 7 * unit, 0);
+        toolbar.localScale = Vector3.one * Mathf.Min(1, width / 1035);
+        musicRoot.localScale = Vector3.one * unit;
+        musicRoot.anchoredPosition = new Vector2(-notebook.Width - unit * 31, -unit * 49);
+        if (rose != null && rose.gameObject.activeSelf) rose.Fit(unit);
     }
 
     void CreateRose()
     {
-        RectTransform host = (RectTransform)canvas;
-        RectTransform root = Box("Rose Restart", host, -100, 46, 126, 84, 1, 0);
-        root.pivot = new Vector2(.5f, .5f);
-        var texture = roseTexture != null ? roseTexture : Resources.Load<Texture2D>("ScrollVI/Rose");
-        GameObject image = null;
-        if (texture != null)
-        {
-            // Rest the long stem diagonally on the page. Keep the caption level.
-            bool tall = texture.height > 1.5f * texture.width;
-            float tilt = tall ? 55f : 0f;
-            float radians = tilt * Mathf.Deg2Rad;
-            float boundsHeight = texture.width * Mathf.Sin(radians) + texture.height * Mathf.Cos(radians);
-            float fit = Mathf.Min(roseSize / Mathf.Max(texture.width, texture.height), 84f / boundsHeight);
-            var face = Box("Rose", root, 0, 0, texture.width*fit, texture.height*fit, .5f, .5f);
-            face.localRotation = Quaternion.Euler(0, 0, tilt);
-            var art = face.gameObject.AddComponent<RawImage>();
-            art.texture = texture;
-            art.raycastTarget = false;
-            image = face.gameObject;
-        }
-        else Debug.LogWarning("Scroll VI: missing ScrollVI/Rose. Using the Restart label.", this);
-
-        RectTransform label = Box("Restart caption", root, 0, 0, 126, 46, .5f, .5f);
-        AddSkin(label, wine, false);
-        MakeLabel(label, 21, 17).text = "Restart";
+        var host = (RectTransform)canvas;
+        var root = Box("Rose Restart", host, 68, 56, 114, 74, 0, 0);
+        var seal = Box("Rose seal", root, 0, 0, roseSize * .78f, roseSize, .5f, .5f);
+        folio.Cut(seal, 410, 90, 82, 99);
+        var label = Box("Restart caption", root, 0, 0, 96, 36);
+        folio.Label(label, "Next", 23, Red);
         rose = root.gameObject.AddComponent<ScrollRoseButton>();
-        rose.Configure(host, image, label.gameObject, RestartReading);
+        rose.Configure(host, seal.gameObject, label.gameObject, RestartReading);
     }
 
     void CreateMusic()
     {
-        var clip = musicClip != null ? musicClip : Resources.Load<AudioClip>("ScrollVI/EveningAir");
-        if (clip == null)
-        {
-            Debug.LogWarning("Scroll VI: assign Music Clip or restore Resources/ScrollVI/EveningAir.ogg.", this);
-            return;
-        }
-        musicRoot = Box("Music", canvas, 95, 44, 48, 46, 0, 0);
-        musicRoot.pivot = new Vector2(.5f, .5f);
-        var plate = AddSkin(musicRoot, ink, true);
+        musicRoot = Box("Music", canvas, -122, -49, 64, 122, 1, 1);
+        var ribbon = folio.Cut(musicRoot, 196, 64, 72, 136);
+        ribbon.raycastTarget = true;
         var button = musicRoot.gameObject.AddComponent<Button>();
-        button.targetGraphic = plate;
+        button.targetGraphic = ribbon;
         button.navigation = new Navigation { mode = Navigation.Mode.None };
-        var colors = button.colors;
-        colors.normalColor = new Color(.91f, .91f, .91f);
-        colors.highlightedColor = Color.white;
-        button.colors = colors;
         button.onClick.AddListener(ToggleMusic);
-        var note = Box("Eighth note", musicRoot, 0, 0, 32, 32, .5f, .5f);
+        var note = Box("Eighth note", musicRoot, 0, 13, 34, 34);
         musicIcon = note.gameObject.AddComponent<ScrollNoteGlyph>();
         musicIcon.raycastTarget = false;
-        musicIcon.color = ivory;
-        musicIcon.SetMuted(startMuted, gold);
+        musicIcon.color = new Color32(255, 232, 143, 255);
+        musicIcon.SetMuted(startMuted, Color.white);
 
         music = musicRoot.gameObject.AddComponent<AudioSource>();
         music.playOnAwake = false;
         music.spatialBlend = 0f;
         music.loop = true;
-        music.clip = clip;
+        music.clip = musicClip;
         music.volume = 0;
         music.mute = startMuted;
-        if (!startMuted) music.Play();
+        if (!startMuted && musicClip != null) music.Play();
     }
 
     public void ToggleMusic()
     {
         if (music == null) return;
         music.mute = !music.mute;
-        if (!music.mute && !music.isPlaying) music.Play();
-        musicIcon.SetMuted(music.mute, gold);
+        if (!music.mute && !music.isPlaying && music.clip != null) music.Play();
+        musicIcon.SetMuted(music.mute, Color.white);
+        notebook.Mute(music.mute);
     }
 
-    TMP_Text Bind(ref Button button, string name, float x, float width, Color fill,
+    TMP_Text Action(ref Button button, string name, int slot, float x, float width,
         UnityEngine.Events.UnityAction action)
     {
-        bool generated = button == null;
-        if (generated)
+        RectTransform r;
+        if (button == null)
         {
-            RectTransform box = Box(name, toolbar, x, 0, width, 50, 0, .5f);
-            button = box.gameObject.AddComponent<Button>();
+            r = Box(name, toolbar, x, 4, width, 51);
+            button = r.gameObject.AddComponent<Button>();
         }
-        RectTransform r = (RectTransform)button.transform;
-        var label = button.GetComponentInChildren<TMP_Text>(true);
-        if (label == null) label = MakeLabel(r, 22, skinButtons ? 19 : 5);
-        label.raycastTarget = false;
-        if (skinButtons)
-        {
-            var previous = button.GetComponent<Image>();
-            if (previous != null) previous.enabled = false;
-            button.targetGraphic = AddSkin(r, fill, true);
-            label.color = ivory;
-            if (buttonFont != null) label.font = buttonFont;
-            if (!generated && label.transform.parent == r)
-            {
-                Stretch(label.rectTransform, 18);
-                label.fontSizeMin = 10;
-                label.fontSizeMax = 22;
-                label.enableAutoSizing = true;
-                label.textWrappingMode = TextWrappingModes.NoWrap;
-                label.alignment = TextAlignmentOptions.Center;
-            }
-        }
-        else if (generated)
-        {
-            var image = r.gameObject.AddComponent<Image>();
-            image.color = fill;
-            button.targetGraphic = image;
-        }
-        if (generated || skinButtons)
-        {
-            button.transition = Selectable.Transition.ColorTint;
-            var colors = ColorBlock.defaultColorBlock;
-            colors.normalColor = new Color(.91f,.91f,.91f);
-            colors.highlightedColor = new Color(1,1,.91f);
-            colors.selectedColor = colors.normalColor;
-            colors.pressedColor = new Color(.73f,.70f,.64f);
-            colors.fadeDuration = .09f;
-            button.colors = colors;
-            var nav = button.navigation;
-            nav.mode = Navigation.Mode.None;
-            button.navigation = nav;
-        }
-        // Inspector On Click() should be empty for these five actions.
+        else r = (RectTransform)button.transform;
+        var hit = r.GetComponent<Image>();
+        if (hit == null) hit = r.gameObject.AddComponent<Image>();
+        button.targetGraphic = hit;
+        button.navigation = new Navigation { mode = Navigation.Mode.None };
+        var colors = ColorBlock.defaultColorBlock;
+        colors.normalColor = colors.selectedColor = Color.clear;
+        colors.highlightedColor = new Color32(250, 217, 153, 255);
+        colors.pressedColor = new Color32(231, 181, 107, 255);
+        colors.fadeDuration = 0;
+        button.colors = colors;
         button.onClick.AddListener(action);
-        return label;
+        folio.Cut(Box("Emblem", r, 26, 0, 35, 35, 0, .5f), 48 * slot, 208, 48, 48);
+        return folio.Label(Box("Label", r, 20, 0, width - 46, 46), name, 23, Red);
     }
 
     void CreateToolbar()
     {
-        toolbar = Box("Scroll VI Toolbar", canvas, 0, -18, BarWidth, 50, .5f, 1);
-        footer = Box("Scroll VI Notice", canvas, 0, 20, FooterWidth, 46, .5f, 0);
-        readingText = Bind(ref readingButton, "Reading", 0, 150, ink, ToggleReading);
-        cipherText = Bind(ref cipherButton, "Cipher", 161, 192, ink, CycleCipher);
-        methodText = Bind(ref methodButton, "Method", 364, 148, ink, CycleMethod);
-        Bind(ref seedButton, "Seed", 523, 146, ink, RerollSeed).text = "New Cipher";
-        Bind(ref restartButton, "Restart", 680, 136, wine, RestartReading).text = "Restart";
-        if (seedLabel == null)
-        {
-            RectTransform panel = Box("Seed display", toolbar, 827, 0, 213, 45, 0, .5f);
-            AddSkin(panel, ink, false);
-            seedLabel = MakeLabel(panel, 19, 19);
-        }
+        reader = Box("Reading", canvas, 0, 0, 1100, 720);
+        var body = (RectTransform)scroll.transform;
+        body.SetParent(reader, false);
+        Stretch(body);
+        body.offsetMin = new Vector2(76, 132);
+        body.offsetMax = new Vector2(-46, -56);
+        scroll.viewport.offsetMax = new Vector2(-52, 0);
+        scroll.scrollSensitivity = 32;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        toolbar = Box("Tools", reader, 0, 79, 1010, 60, .5f, 0);
+        Rule(Box("Rule", toolbar, 0, 36, 1010, 1.6f), new Color32(145,62,27,255));
+        Rule(Box("Hairline", toolbar, 0, 32, 1010, 1.4f), new Color32(179,112,44,255));
+        for (int i = -1; i <= 1; i += 2)
+            folio.Cut(Box("Star", toolbar, i * 168, 5, 21, 21), 254, 218, 24, 26);
+        if (methodButton != null) methodButton.gameObject.SetActive(false);
+        if (restartButton != null) restartButton.gameObject.SetActive(false);
+        cipherText = Action(ref cipherButton, "Cipher", 0, -336, 187, CycleCipher);
+        if (seedLabel == null) seedLabel = folio.Label(Box("Seed", toolbar, 0, 4, 180, 47), "", 22, Red);
+        Action(ref seedButton, "New Scroll", 3, 336, 186, RestartReading);
         if (feedbackLabel == null)
         {
-            AddSkin(footer, ink, false);
-            feedbackLabel = MakeLabel(footer, 21, 20);
+            feedbackLabel = folio.Label(Box("Notes", reader, 0, 39, 788, 33, .5f, 0), "", 19, Red);
+            feedbackLabel.fontStyle = FontStyles.Italic;
         }
         seedLabel.raycastTarget = feedbackLabel.raycastTarget = false;
-        FitBars();
     }
 
     void OnDestroy()
     {
         if (!ready) return;
         if (encoder != null) encoder.ThreeCorrect -= ShowTriple;
-        if (readingButton != null) readingButton.onClick.RemoveListener(ToggleReading);
         if (cipherButton != null) cipherButton.onClick.RemoveListener(CycleCipher);
-        if (methodButton != null) methodButton.onClick.RemoveListener(CycleMethod);
-        if (seedButton != null) seedButton.onClick.RemoveListener(RerollSeed);
-        if (restartButton != null) restartButton.onClick.RemoveListener(RestartReading);
-        if (toolbar != null) Destroy(toolbar.gameObject);
-        if (footer != null) Destroy(footer.gameObject);
-        if (rose != null) Destroy(rose.gameObject);
-        if (musicRoot != null) Destroy(musicRoot.gameObject);
-        if (poemContent != null) Destroy(poemContent.gameObject);
+        if (seedButton != null) seedButton.onClick.RemoveListener(RestartReading);
     }
 }

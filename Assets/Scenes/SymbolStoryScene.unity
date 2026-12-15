@@ -562,7 +562,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 636613262}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: fe87c0e1cc204ed48ad3b37840f39efc, type: 3}
   m_Name: 
@@ -575,7 +575,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_Sprite: {fileID: 21300000, guid: c6e97b2859875a14983927a8fbf60459, type: 3}
+  m_Sprite: {fileID: 0}
   m_Type: 0
   m_PreserveAspect: 0
   m_FillCenter: 1
@@ -1119,31 +1119,31 @@ MonoBehaviour:
   dialogueEncoder: {fileID: 1354843073}
   locations:
   - name: Windmill
-    icon: {fileID: 21300000, guid: e5dc97b5e0464e04ca4176f75466c26c, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   - name: Woodland
-    icon: {fileID: 21300000, guid: 2196505ca7f9c8d4c9df3186f3bb107a, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   - name: Orchard
-    icon: {fileID: 21300000, guid: 6a594b936c92b504eb37989144a75ef6, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   - name: Stream
-    icon: {fileID: 21300000, guid: fc47be66d4641c446be33863d346ffb4, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   - name: Bell Tower
-    icon: {fileID: 21300000, guid: f036ace550d175643bc10d5540852e9a, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   - name: Houses
-    icon: {fileID: 21300000, guid: f3bf0796cf42c73409fd1f552ecc4b3b, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   - name: Rice Field
-    icon: {fileID: 21300000, guid: ef2b06dae190f104fb72a3091dcbae45, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   - name: Roses
-    icon: {fileID: 21300000, guid: 5cfb636c72f85db47bfac32b9fa25fd0, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   - name: Pasture
-    icon: {fileID: 21300000, guid: 9f1748967c6807e4c8fa4a29741c8a6f, type: 3}
+    icon: {fileID: 0}
     occupantsLabel: {fileID: 0}
   headerPause: 0.3
   fadeSeconds: 0.65
@@ -1184,8 +1184,8 @@ MonoBehaviour:
   seed: 422
   useTurtle: 0
   mode: 1
-  symbolColor: {r: 0.286, g: 0.235, b: 0.176, a: 1}
-  lineWidth: 0.12
+  symbolColor: {r: 0.195, g: 0.114, b: 0.078, a: 1}
+  lineWidth: 0.155
   spaceWidth: 0.6
   flashSeconds: 1
 --- !u!114 &1354843074
@@ -1206,25 +1206,19 @@ MonoBehaviour:
   startInPoem: 1
   freshCipherOnRestart: 1
   noticeSeconds: 5
-  roseTexture: {fileID: 2800000, guid: 3274fb32f8c5bfe489e91f4b8d0d225b, type: 3}
   roseFallSeconds: 4.8
   roseSize: 86
   musicClip: {fileID: 8300000, guid: 60c5bbc131e6a8648ab06c4f8e89f14a, type: 3}
   musicVolume: 0.42
   startMuted: 0
-  readingButton: {fileID: 0}
   cipherButton: {fileID: 0}
   methodButton: {fileID: 0}
   seedButton: {fileID: 0}
   restartButton: {fileID: 0}
   seedLabel: {fileID: 0}
   feedbackLabel: {fileID: 0}
-  skinButtons: 1
   buttonFont: {fileID: 11400000, guid: 571fb8737f8229e4aa2958ccddd978c0, type: 2}
-  ink: {r: 0.15294118, g: 0.27450982, b: 0.24705882, a: 1}
-  wine: {r: 0.46666667, g: 0.19607843, b: 0.18039216, a: 1}
-  gold: {r: 0.8666667, g: 0.69803923, b: 0.39215687, a: 1}
-  ivory: {r: 1, g: 0.94509804, b: 0.7882353, a: 1}
+  pixelHeight: 600
 --- !u!1 &1412771138
 GameObject:
   m_ObjectHideFlags: 0

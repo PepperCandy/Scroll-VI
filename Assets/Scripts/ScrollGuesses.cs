@@ -6,16 +6,15 @@ public sealed class ScrollGuesses
 {
     readonly bool turtle;
     readonly char[] typed;
-    readonly bool[] earned;
     readonly float[] started;
     ulong flashing, lit, celebrated;
+    public ulong Confirmed { get; private set; }
 
     public ScrollGuesses(bool turtle)
     {
         this.turtle = turtle;
         int count = turtle ? SymbolGrammar.CaseSize : SymbolGrammar.Count;
         typed = new char[count + 1];
-        earned = new bool[count + 1];
         started = new float[count + 1];
     }
 
@@ -29,7 +28,8 @@ public sealed class ScrollGuesses
     }
     public bool Flashing(int id) { return (flashing & (1UL << id)) != 0; }
     public bool Lit(int id) { return (lit & (1UL << id)) != 0; }
-    public bool Italic(int id) { return earned[id] && Correct(id) && !Flashing(id); }
+    bool Earned(int id) { return (Confirmed & (1UL << id)) != 0; }
+    public bool Italic(int id) { return Earned(id) && Correct(id) && !Flashing(id); }
 
     // Returns the three new letters once, never a count of partially correct guesses.
     // Passing '\0' is Backspace. Multiple rapid batches can pulse independently.
@@ -43,16 +43,16 @@ public sealed class ScrollGuesses
             lit &= ~(1UL << id);
             return null;
         }
-        if (earned[id]) return null;
+        if (Earned(id)) return null;
         int count = 0;
         for (int i = 1; i < typed.Length; i++)
-            if (!earned[i] && Correct(i)) count++;
+            if (!Earned(i) && Correct(i)) count++;
         if (count < 3) return null;
 
         var letters = new StringBuilder(9);
         for (int i = 1; i < typed.Length; i++)
         {
-            if (earned[i] || !Correct(i)) continue;
+            if (Earned(i) || !Correct(i)) continue;
             Confirm(i, now);
             if (letters.Length > 0) letters.Append("   ");
             letters.Append(turtle ? char.ToUpperInvariant(typed[i]) : typed[i]);
@@ -62,7 +62,7 @@ public sealed class ScrollGuesses
 
     void Confirm(int id, float now)
     {
-        earned[id] = true;
+        Confirmed |= 1UL << id;
         started[id] = now;
         flashing |= 1UL << id;
         lit |= 1UL << id;
@@ -83,7 +83,7 @@ public sealed class ScrollGuesses
             celebrated |= requiredMask;
             // Confirm the final one or two letters even without another full trio.
             for (int i = 1; i < typed.Length; i++)
-                if ((requiredMask & (1UL << i)) != 0 && !earned[i]) Confirm(i, now);
+                if ((requiredMask & (1UL << i)) != 0 && !Earned(i)) Confirm(i, now);
         }
         return true;
     }

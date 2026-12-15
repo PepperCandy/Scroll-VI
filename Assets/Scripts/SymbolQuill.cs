@@ -27,7 +27,8 @@ internal sealed class SymbolQuill
         marks = new Mark[size * size];
     }
 
-    public void Draw(List<List<Vector2>> paths, Color32[] pixels, int offset, int stride, Color32 ink, int key)
+    public void Draw(List<List<Vector2>> paths, Color32[] pixels, int offset, int stride, Color32 ink, int key,
+        float[] order = null)
     {
         System.Array.Clear(marks, 0, marks.Length);
         grain = unchecked((uint)key * 2654435761u);
@@ -54,7 +55,7 @@ internal sealed class SymbolQuill
         float start = 0;
         for (int i = 0; i < paths.Count; i++)
             start += Stroke(paths[i], paths, start, phase + i * 1.82f) + 1;
-        Absorb(pixels, offset, stride, ink);
+        Absorb(pixels, offset, stride, ink, order);
     }
 
     Vector2 Bend(Vector2 p)
@@ -202,7 +203,7 @@ internal sealed class SymbolQuill
 
     // Paper grain stays fixed on the page. Lighter streaks follow the nib,
     // fading out at text sizes so fine strokes remain continuous.
-    void Absorb(Color32[] pixels, int offset, int stride, Color32 ink)
+    void Absorb(Color32[] pixels, int offset, int stride, Color32 ink, float[] order)
     {
         float detail = Mathf.Clamp01(size / 180f);
         for (int y = 0; y < size; y++)
@@ -218,6 +219,7 @@ internal sealed class SymbolQuill
                 float depth = m.depth - Margin + Mathf.Min(.91f, .00185f * size) * tooth * (1 + .44f * wash);
                 float coverage = Mathf.Clamp01(.5f + depth / 1.34f);
                 if (coverage == 0) continue;
+                if (order != null) order[offset + y * stride + x] = m.travel;
                 float rim = Mathf.Clamp01(1 - depth / (.006f * size));
                 float drag = Grain(9 * m.travel, 8 * m.lane);
                 float overlap = Mathf.Clamp01(m.pool / (.009f * size));

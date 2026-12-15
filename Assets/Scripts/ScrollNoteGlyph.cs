@@ -21,7 +21,7 @@ public sealed class ScrollNoteGlyph : MaskableGraphic
         Rect r = rectTransform.rect;
         float s = Mathf.Min(r.width, r.height) / 32f;
         Color c = color;
-        if (muted) c.a *= .64f;
+        if (muted) c = new Color32(183, 132, 87, 255);
         Vector2 origin = r.center;
         // An oval notehead angled slightly upward to the right.
         Vector2 head = origin + s * new Vector2(-4.5f, -7f);
@@ -39,7 +39,7 @@ public sealed class ScrollNoteGlyph : MaskableGraphic
         Quad(mesh, origin, s, c, 7.8f,2, 10,-.5f, 8.6f,-4, 8.6f,-.5f);
         if (muted)
         {
-            Quad(mesh, origin, s, new Color(.14f,.10f,.08f,.91f), -13,9, -9,13, 13,-9, 9,-13);
+            Quad(mesh, origin, s, new Color(.14f,.10f,.08f), -13,9, -9,13, 13,-9, 9,-13);
             Quad(mesh, origin, s, line, -12,10, -10,12, 12,-10, 10,-12);
         }
     }
