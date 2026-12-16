@@ -20,17 +20,16 @@ public sealed class ScrollMarks : MaskableGraphic
     float[] starts;
     float focusAt;
     int selected, focus = -1;
-    bool turtle, changed;
+    bool changed;
     float opened;
 
     public void Bind(TMP_Text label, RectTransform view, Dictionary<int, int> cells,
-        ScrollGuesses notes, bool folded)
+        ScrollGuesses notes)
     {
         row = label;
         viewport = view;
         offsets = cells;
         guesses = notes;
-        turtle = folded;
         enabled = true;
         raycastTarget = false;
         row.OnPreRenderText -= Layout;
@@ -40,7 +39,9 @@ public sealed class ScrollMarks : MaskableGraphic
         starts = null;
         opened = Time.unscaledTime;
         System.Array.Fill(typedAt, -1f);
-        row.SetVerticesDirty();
+        // Frame and Turtle can swap ink without changing a single TMP character.
+        // Rebuild the mesh so Layout starts the new strokes and restores hit tests.
+        row.havePropertiesChanged = true;
         SetVerticesDirty();
     }
 
@@ -65,7 +66,7 @@ public sealed class ScrollMarks : MaskableGraphic
         SetVerticesDirty();
     }
 
-    bool Capital(int id) => !turtle && id <= SymbolGrammar.CaseSize;
+    bool Capital(int id) => !guesses.FoldsCase && id <= SymbolGrammar.CaseSize;
 
     void Layout(TMP_TextInfo text)
     {

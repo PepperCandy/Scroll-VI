@@ -9,7 +9,7 @@ internal static class GlyphRules
     internal enum Symbol
     {
         Start, Body, Frame, Branch, Split, Rim, Inset, Link, Spine, Bud, Crown, Foot, Limb, Curl, Side, Seal, Sprig,
-        Stack, Tile, Stroke,
+        Motif, Pair, Wing, Stack, Tile, Stroke,
         staff, slash, beam, ridge, arch, facet, spur, beak, shoulder, lobe, crescent, hook, sweep, wave, stud,
         coil, bow, barb
     }
@@ -47,10 +47,14 @@ internal static class GlyphRules
     static Part Dot(float x, float y) => At(stud, x, y, x, y);
     static Part[] Seq(params Part[] symbols) => symbols;
 
+    // Free and paired strokes have more distinct outcomes than fixed motifs.
+    static readonly Part[][] starts = {
+        Seq(Stack), Seq(Stack), Seq(Stack), Seq(Pair), Seq(Pair), Seq(Pair), Seq(Motif)
+    };
+
     // Independently placed strokes share the edges and midpoints of a field.
-    // A partial field can attach to another stroke at any of these anchors.
     static readonly Part[][] layers = {
-        Seq(Tile), Seq(Tile, Tile), Seq(Tile, Tile), Seq(Tile, Tile, Tile), Seq(Tile, Tile, Tile, Tile)
+        Seq(Tile), Seq(Stroke, Tile), Seq(Tile, Tile), Seq(Tile, Tile, Tile), Seq(Tile, Tile, Tile, Tile)
     };
     static readonly Part[][] tiles = {
         Seq(Stroke), Seq(Stroke), Seq(Stroke),
@@ -63,8 +67,22 @@ internal static class GlyphRules
     // parent's field and gives each child its own derivation.
     static readonly Dictionary<Symbol, Part[][]> stone = new Dictionary<Symbol, Part[][]>
     {
-        [Start] = new[] {
-            Seq(Body), Seq(Stack), Seq(Body), Seq(Split), Seq(Seal),
+        [Start] = starts,
+        [Pair] = new[] {
+            Seq(Strip(Wing, 0, .5f), Strip(Wing, 1, .5f)),
+            Seq(Strip(staff, .5f, 1), At(Wing, .5f, .3f, 1, 1), At(Wing, .5f, .7f, 0, 0)),
+            Seq(Band(Wing, 0, .5f), At(Wing, 1, 1, 0, .5f)),
+            Seq(At(Wing, 0, 0, .6f, .5f), At(Wing, 1, 1, .4f, .5f)),
+            Seq(Strip(Wing, .5f, 0), At(Wing, .5f, 1, 1, .18f)),
+            Seq(At(Wing, .5f, .45f, 0, 1), At(Wing, .5f, .45f, 1, 1), At(staff, .5f, 0, 1, .45f)),
+            Seq(At(Wing, 0, .5f, 1, 1), At(Wing, 0, .5f, .62f, 0))
+        },
+        [Wing] = new[] {
+            Seq(slash), Seq(ridge), Seq(arch), Seq(facet), Seq(beak), Seq(spur),
+            Seq(Turn(ridge, 1, 0, 0, 1)), Seq(Turn(arch, 1, 0, 0, 1)), Seq(Band(slash, 0, .5f))
+        },
+        [Motif] = new[] {
+            Seq(Body), Seq(Body), Seq(Split), Seq(Seal),
             Seq(Band(Crown, .76f, 1), Band(Foot, 0, .56f)), Seq(Sprig)
         },
         [Stack] = layers,
@@ -121,9 +139,23 @@ internal static class GlyphRules
 
     static readonly Dictionary<Symbol, Part[][]> reed = new Dictionary<Symbol, Part[][]>
     {
-        [Start] = new[] {
+        [Start] = starts,
+        [Pair] = new[] {
+            Seq(Strip(Wing, 0, .5f), Strip(Wing, 1, .5f)),
+            Seq(Strip(staff, .5f, 1), At(Wing, .5f, .34f, 1, 1.21f), At(Wing, .5f, .66f, 0, -.21f)),
+            Seq(Band(Wing, -.1f, .5f), At(Wing, 1, 1.1f, 0, .5f)),
+            Seq(At(Wing, 0, -.2f, .72f, .5f), At(Wing, 1, 1.2f, .28f, .5f)),
+            Seq(Strip(Wing, .5f, 0), At(Wing, .5f, 1, 1, -.3f)),
+            Seq(At(Wing, .5f, .34f, 0, 1), At(Wing, .5f, .34f, 1, 1), At(staff, .5f, -.39f, 1, .34f)),
+            Seq(At(Wing, 0, .55f, 1, 1.16f), At(Wing, 0, .55f, .62f, -.18f))
+        },
+        [Wing] = new[] {
+            Seq(bow), Seq(lobe), Seq(Band(hook, 1, 0)), Seq(barb), Seq(Band(sweep, 1, 0)),
+            Seq(Band(shoulder, 1, 0)), Seq(At(sweep, 1, 1, 0, 0)), Seq(At(bow, 1, 1, 0, 0))
+        },
+        [Motif] = new[] {
             Seq(Body), Seq(Body), Seq(Body, Bud), Seq(Spine, Side),
-            Seq(Stack), Seq(Split), Seq(Curl, Foot), Seq(Sprig), Seq(Seal),
+            Seq(Split), Seq(Curl, Foot), Seq(Sprig), Seq(Seal),
             Seq(Strip(Curl, 0, .65f), At(staff, 1, -.14f, 0, .86f)),
             Seq(Band(Curl, 0, .83f), Band(Crown, 1.11f, 1.36f))
         },
@@ -177,9 +209,157 @@ internal static class GlyphRules
         [Foot] = new[] { Seq(At(hook, 1, -.32f, 0, .32f)), Seq(At(spur, .47f, 0, 1, -.31f)), Seq(Band(beam, -.31f, -.04f)) }
     };
 
-    internal static void Derive(bool upper, Pen pen, Field field)
+    internal readonly struct Mark
     {
-        Expand(upper ? stone : reed, Start, pen, field);
+        public readonly Symbol symbol, source;
+        public readonly Field field, slot;
+
+        public Mark(Symbol symbol, Field field, Symbol source, Field slot)
+        {
+            this.symbol = symbol;
+            this.field = field;
+            this.source = source;
+            this.slot = slot;
+        }
+    }
+
+    internal static void Derive(bool upper, Pen pen, Field field, SymbolInk.Nib nib)
+    {
+        var grammar = upper ? stone : reed;
+        var roots = grammar[Start];
+        var family = roots[pen.Pick(roots.Length)][0].symbol;
+        var layouts = grammar[family];
+        var layout = layouts[pen.Pick(layouts.Length)];
+        Expand(grammar, layout, pen, field);
+        Draw(pen);
+        int excess = nib.Overprint(pen.strokes);
+        if (excess == 0) return;
+
+        int count = pen.marks.Count;
+        int blocked = 0;
+        for (int step = 0; step < 2 * count; step++)
+        {
+            int index = Conflict(pen, nib, blocked);
+            if (index < 0) break;
+            int previous = excess;
+            bool tile = family == Stack && layout[index].symbol == Tile;
+            excess = Revise(grammar, pen, nib, index, field, tile, excess);
+            if (excess == 0) return;
+            // If one side of a joint cannot move, try the other side.
+            blocked = excess == previous ? blocked | (1 << index) : 0;
+            Draw(pen);
+            nib.Overprint(pen.strokes);
+        }
+
+        // Two conflicting strokes can require a simultaneous change. Keep
+        // unaffected slots fixed while trying the enclosing production.
+        int keep = 0;
+        if (family == Stack || family == Pair)
+        {
+            Trace(pen);
+            for (int i = 0; i < count; i++)
+                if (nib.Contact(pen.strokes[i], pen.strokes) == 0) keep |= 1 << i;
+        }
+        var saved = pen.marks.ToArray();
+        // Fixed motifs can exhaust their child rules. Even when changing
+        // their layout, keep the original number of terminals.
+        for (int retry = 0; retry < 192; ++retry)
+        {
+            pen.marks.Clear();
+            if (family == Motif && retry >= 4) layout = layouts[pen.Pick(layouts.Length)];
+            Expand(grammar, layout, pen, field);
+            if (pen.marks.Count != count) continue;
+            if (retry < 32 && keep != 0)
+                for (int i = 0; i < count; i++)
+                    if ((keep & (1 << i)) != 0) pen.marks[i] = saved[i];
+            Draw(pen);
+            int score = nib.Overprint(pen.strokes);
+            if (score == 0) return;
+            if (score >= excess) continue;
+            excess = score;
+            pen.marks.CopyTo(saved);
+        }
+        pen.marks.Clear();
+        pen.marks.AddRange(saved);
+        Draw(pen);
+    }
+
+    // Welding hides the boundaries between terminals. Sample each original
+    // path against the overlap mask of the joined glyph.
+    static int Conflict(Pen pen, SymbolInk.Nib nib, int blocked)
+    {
+        Trace(pen);
+        int index = -1, most = 0;
+        for (int i = 0; i < pen.marks.Count; i++)
+        {
+            if (pen.marks[i].source == Start || (blocked & (1 << i)) != 0) continue;
+            int contact = nib.Contact(pen.strokes[i], pen.strokes);
+            if (contact <= most) continue;
+            most = contact;
+            index = i;
+        }
+        return index;
+    }
+
+    static int Revise(Dictionary<Symbol, Part[][]> grammar, Pen pen, SymbolInk.Nib nib,
+        int index, Field field, bool tile, int excess)
+    {
+        var old = pen.marks[index];
+        var choices = grammar[old.source];
+        int first = pen.Pick(choices.Length);
+        var best = old;
+        int original = excess;
+        // Exhaust the strokes in the current slot before moving a free tile.
+        for (int j = 0; j < choices.Length + (tile ? 16 : 0); ++j)
+        {
+            Field slot = old.slot;
+            if (j >= choices.Length)
+            {
+                if (excess < original) break;
+                slot = tiles[pen.Pick(tiles.Length)][0].Place(field);
+            }
+            var rule = choices[(first + j) % choices.Length];
+            if (rule.Length != 1 || grammar.ContainsKey(rule[0].symbol)) continue;
+            var part = rule[0];
+            pen.marks[index] = new Mark(part.symbol, part.Place(slot), old.source, slot);
+            Draw(pen);
+            int score = nib.Overprint(pen.strokes);
+            if (score == 0) return 0;
+            if (score >= excess) continue;
+            best = pen.marks[index];
+            excess = score;
+        }
+        pen.marks[index] = best;
+        return excess;
+    }
+
+    static void Expand(Dictionary<Symbol, Part[][]> grammar, Part[] rule, Pen pen, Field field,
+        Symbol source = Start)
+    {
+        foreach (Part part in rule)
+        {
+            var symbol = part.symbol;
+            var f = part.Place(field);
+            if (!grammar.TryGetValue(symbol, out var choices))
+            {
+                pen.marks.Add(new Mark(symbol, f, rule.Length == 1 ? source : Start, field));
+                continue;
+            }
+            // Stop branching before the child would be narrower than two nib widths.
+            int count = symbol == Branch && f.Height < .5f ? 2 : choices.Length;
+            Expand(grammar, choices[pen.Pick(count)], pen, f, symbol);
+        }
+    }
+
+    static void Trace(Pen pen)
+    {
+        pen.strokes.Clear();
+        foreach (var mark in pen.marks) StrokePath(mark.symbol, pen, mark.field);
+    }
+
+    static void Draw(Pen pen)
+    {
+        Trace(pen);
         Connect(pen.strokes);
         // Reflections can put a high accent below the writing line. Move
         // the entire sign by the overhang, keeping the counters intact.
@@ -194,24 +374,8 @@ internal static class GlyphRules
                 for (int i = 0; i < path.Count; i++) path[i] += Vector2.up * shift;
     }
 
-    static void Expand(Dictionary<Symbol, Part[][]> grammar, Symbol symbol, Pen pen, Field f)
+    static void StrokePath(Symbol symbol, Pen pen, Field f)
     {
-        if (grammar.TryGetValue(symbol, out var choices))
-        {
-            // End recursive branching before a child would be narrower than two pen widths.
-            int count = choices.Length;
-            if (symbol == Branch && f.Height < .5f) count = 2;
-            var rule = choices[pen.Pick(count)];
-            // The first split describes the layout before its strokes are chosen.
-            if (pen.layout == null && rule.Length > 1) pen.layout = rule;
-            foreach (Part part in rule)
-                Expand(grammar, part.symbol, pen, part.Place(f));
-            return;
-        }
-
-        // Ignore translation, scale and reflection when identifying repeated
-        // sequences of terminals within a single generated script.
-        pen.trace = (pen.trace << 6) | (uint)symbol;
         switch (symbol)
         {
             case staff: Staff(pen, f); break;
@@ -276,54 +440,6 @@ internal static class GlyphRules
         return false;
     }
 
-    // At text size a narrow slit can look like an accidental broken joint.
-    // Reject that expansion instead of connecting through intentional space.
-    static bool HasRoom(Vector2 point, int step, List<Vector2> path, List<List<Vector2>> paths)
-    {
-        float distance = (point - Nearest(point, path, paths)).magnitude;
-        if (path.Count == 1) return distance >= .145f;
-        if (distance > .0001f && distance < .104f) return false;
-        if (path[0] == path[path.Count - 1]) return true;
-
-        // A path may fold back towards its own tip. Exclude only the local
-        // arc so that a tight return and a legitimate branch stay distinct.
-        float length = 0, closest = 1;
-        for (int i = step > 0 ? 1 : path.Count - 2; i >= 0 && i < path.Count; i += step)
-        {
-            Vector2 a = path[i - step], b = path[i];
-            float span = (b - a).magnitude;
-            length += span;
-            if (length < .18f) continue;
-            Vector2 start = Vector2.MoveTowards(b, a, length - .18f);
-            closest = Mathf.Min(closest, (Project(point, start, b) - point).magnitude);
-        }
-        return closest < .0001f || closest >= .098f;
-    }
-
-    internal static bool HasSpace(List<List<Vector2>> paths, bool upper)
-    {
-        int corners = 0;
-        float length = 0;
-        foreach (var path in paths)
-        {
-            if (!HasRoom(path[0], 1, path, paths)) return false;
-            if (path.Count > 1 && !HasRoom(path[path.Count - 1], -1, path, paths)) return false;
-            for (int i = 1; i < path.Count; i++) length += (path[i] - path[i - 1]).magnitude;
-            for (int i = 1; i < path.Count - 1; i++)
-            {
-                Vector2 a = (path[i] - path[i - 1]).normalized;
-                Vector2 b = (path[i + 1] - path[i]).normalized;
-                float turn = Vector2.Dot(a, b);
-                if (turn > .78f) continue;
-                // Keep acute returns from folding back into the same ink.
-                if (turn < -.91f || ++corners > 6) return false;
-                float gap = (path[i] - Nearest(path[i], path, paths)).sqrMagnitude;
-                if (gap > 1e-8f && gap < .09f * .09f) return false;
-            }
-        }
-        return length < (upper ? 2.8f : 2.05f);
-    }
-
     // Meet a supporting stroke exactly. Preserve separately placed accents.
     static void Snap(List<Vector2> path, int index, List<List<Vector2>> paths)
     {
@@ -381,8 +497,7 @@ internal static class GlyphRules
     public sealed class Pen
     {
         public readonly List<List<Vector2>> strokes = new List<List<Vector2>>();
-        public ulong trace;
-        public Part[] layout;
+        internal readonly List<Mark> marks = new List<Mark>(4);
         public readonly float cut, rise, bend;
         readonly System.Random random;
         List<Vector2> path;

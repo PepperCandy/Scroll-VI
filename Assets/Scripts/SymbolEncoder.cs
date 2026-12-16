@@ -14,8 +14,8 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
 {
     public Transform storyContent;
     public int seed = 0;
-    // false = grammar, true = turtle
-    public bool useTurtle = false;
+    public SymbolMethod method;
+    public bool FoldsCase => guesses.FoldsCase;
     // 0 = all puzzle text, 1 = only dialogue, 2 = none
     public int mode = 1;
     public Color symbolColor = new Color(0.286f, 0.235f, 0.176f);
@@ -33,24 +33,28 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     public int Hovered => hovered;
 
     // Reuse the exact ink and stroke order that produced the reading, including seed variations.
-    public void CopyLetter(int id, Color32[] ink, float[] order)
+    public void CopyLetter(int id, Color32[] ink, float[] travel)
     {
         int start = (id - 1) % SymbolInk.Columns * cellSize + (id - 1) / SymbolInk.Columns * cellSize * texture.width;
         for (int y = 0; y < cellSize; y++)
         {
-            System.Array.Copy(page.atlas, start, ink, y * cellSize, cellSize);
-            System.Array.Copy(page.order, start, order, y * cellSize, cellSize);
+            System.Array.Copy(atlas, start, ink, y * cellSize, cellSize);
+            if (travel != null) System.Array.Copy(order, start, travel, y * cellSize, cellSize);
             start += texture.width;
         }
     }
 
     const int cellSize = 96;
+    const float LetterAdvance = .82f;
+    static readonly string LetterSpacing = System.FormattableString.Invariant($"<mspace={LetterAdvance}em>");
     const char dialogStart = '\uE100';
     const char dialogEnd = '\uE101';
     const int FirstSymbol = 0xE001;
     const char spaceChar = (char)(FirstSymbol + SymbolInk.Space);
 
     Texture2D texture, strokes;
+    Color32[] atlas;
+    float[] order;
     byte[] orderMap;
     readonly Dictionary<TMP_Text, ScrollMarks> margins = new Dictionary<TMP_Text, ScrollMarks>();
     TMP_SpriteAsset spriteAsset;
@@ -60,28 +64,31 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     sealed class Page
     {
         public int seed, mode;
-        public bool turtle;
-        public Color32[] atlas;
-        public float[] order;
-        public ScrollGuesses guesses;
+        public readonly Dictionary<SymbolMethod, ScrollGuesses> notes = new Dictionary<SymbolMethod, ScrollGuesses>();
         public readonly Dictionary<TMP_Text, string> originals = new Dictionary<TMP_Text, string>();
         public readonly Dictionary<TMP_Text, Dictionary<int, int>> offsets =
             new Dictionary<TMP_Text, Dictionary<int, int>>();
         public readonly Dictionary<TMP_Text, ulong> letterMasks = new Dictionary<TMP_Text, ulong>();
 
-        public Page(int seed, bool turtle, int mode)
+        public Page(int seed, int mode)
         {
             this.seed = seed;
-            this.turtle = turtle;
             this.mode = mode;
-            guesses = new ScrollGuesses(turtle);
+        }
+
+        public ScrollGuesses NotesFor(SymbolMethod method)
+        {
+            if (notes.TryGetValue(method, out var guesses)) return guesses;
+            guesses = new ScrollGuesses(method != SymbolMethod.ReedAndStone);
+            notes.Add(method, guesses);
+            return guesses;
         }
     }
 
     Page story, poem, page;
     Dictionary<TMP_Text, string> originals => page.originals;
     Dictionary<TMP_Text, Dictionary<int, int>> symbolOffsets => page.offsets;
-    ScrollGuesses guesses => page.guesses;
+    ScrollGuesses guesses;
     public bool InPoem => page != null && page == poem;
     ulong activeLetters;
     VillageScroll.VillageController village;
@@ -90,9 +97,12 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     {
         village = GetComponent<VillageScroll.VillageController>();
         mode = Mathf.Clamp(mode, 0, 2);
-        story = new Page(seed, useTurtle, mode);
-        poem = new Page(DifferentSeed(seed, seed), useTurtle, 0);
+        var controls = GetComponent<SymbolStoryControls>();
+        if (controls != null && controls.startInPoem) seed = DifferentSeed(seed, seed);
+        story = new Page(seed, mode);
+        poem = new Page(seed, 0);
         page = story;
+        guesses = page.NotesFor(method);
         texture = SymbolInk.Create(cellSize);
         strokes = new Texture2D(texture.width, texture.height, TextureFormat.R8, false, true)
         {
@@ -112,7 +122,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         {
             int x = (n % SymbolInk.Columns) * cellSize;
             int y = (n / SymbolInk.Columns) * cellSize;
-            float advance = n == SymbolInk.Space ? spaceWidth : .87f;
+            float advance = n == SymbolInk.Space ? spaceWidth : LetterAdvance;
             GlyphMetrics metrics = new GlyphMetrics(cellSize, cellSize, 0, cellSize * .8f, cellSize * advance);
             TMP_SpriteGlyph glyph = new TMP_SpriteGlyph((uint)n, metrics, new GlyphRect(x, y, cellSize, cellSize), 1, 0);
             spriteAsset.spriteGlyphTable.Add(glyph);
@@ -207,14 +217,15 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         {
             page.mode = mode;
             page.seed = seed;
-            page.turtle = useTurtle;
             page = target;
             mode = page.mode;
-            seed = page.seed;
-            useTurtle = page.turtle;
-            // Reuse the page's ink when returning to a reading.
-            if (page.atlas == null) DrawSymbols();
-            else UploadInk();
+            guesses = page.NotesFor(method);
+            // Both readings start with the same alphabet. New Scroll changes only one.
+            if (seed != page.seed)
+            {
+                seed = page.seed;
+                DrawSymbols();
+            }
         }
         storyContent = content;
         BindInput();
@@ -239,8 +250,13 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
 
     public void SwitchMethod()
     {
-        useTurtle = !useTurtle;
-        ResetAlphabet(true);
+        method = method == SymbolMethod.ReedAndStone ? SymbolMethod.Grammar :
+            method == SymbolMethod.Grammar ? SymbolMethod.Turtle : SymbolMethod.ReedAndStone;
+        ClearPointer();
+        guesses = page.NotesFor(method);
+        guesses.Tick(Time.unscaledTime, flashSeconds);
+        DrawSymbols();
+        RefreshStory();
     }
 
     public void NewSeed()
@@ -382,7 +398,8 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
     void ResetAlphabet(bool redraw)
     {
         ClearPointer();
-        page.guesses = new ScrollGuesses(useTurtle);
+        page.notes.Clear();
+        guesses = page.NotesFor(method);
         if (redraw) DrawSymbols();
         RefreshStory();
     }
@@ -455,11 +472,10 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
             int index = SymbolGrammar.Index(c);
             if (change && !inTag && index >= 0)
             {
-                // Zero means no hover. Only the legacy turtle cipher folds case.
-                if (useTurtle) index %= SymbolGrammar.CaseSize;
+                if (FoldsCase) index %= SymbolGrammar.CaseSize;
                 int n = index + 1;
                 letterMask |= 1UL << n;
-                result.Append("<mspace=0.87em>");
+                result.Append(LetterSpacing);
                 offsets[result.Length] = n;
                 result.Append((char)(FirstSymbol + index));
                 result.Append("</mspace>");
@@ -483,6 +499,8 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
         if (offsets.Count > 0)
         {
             row.richText = true;
+            // Leave room for guesses below wrapped lines of village dialogue.
+            if (!InPoem) row.lineSpacing = Mathf.Max(row.lineSpacing, 68);
             if (!margins.TryGetValue(row, out var marks))
             {
                 var rect = Folio.Box("Annotations", row.transform, 0, 0, 0, 0);
@@ -491,7 +509,7 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
                 marks = rect.gameObject.AddComponent<ScrollMarks>();
                 margins.Add(row, marks);
             }
-            marks.Bind(row, scroll.viewport, offsets, guesses, useTurtle);
+            marks.Bind(row, scroll.viewport, offsets, guesses);
         }
         else if (margins.TryGetValue(row, out var prior)) prior.enabled = false;
         return result.ToString();
@@ -499,18 +517,13 @@ public class SymbolEncoder : VillageScroll.DialogueEncoder
 
     void DrawSymbols()
     {
-        if (page.atlas == null) page.atlas = new Color32[texture.width * texture.height];
-        if (page.order == null) page.order = new float[page.atlas.Length];
-        SymbolInk.Paint(page.atlas, cellSize, seed, useTurtle, symbolColor, lineWidth, page.order);
-        UploadInk();
-    }
-
-    void UploadInk()
-    {
-        SymbolInk.StrokeOrder(page.atlas, page.order, cellSize, orderMap);
+        if (atlas == null) atlas = new Color32[texture.width * texture.height];
+        if (order == null) order = new float[atlas.Length];
+        SymbolInk.Paint(atlas, cellSize, seed, method, symbolColor, lineWidth, order);
+        SymbolInk.StrokeOrder(atlas, order, cellSize, orderMap);
         strokes.SetPixelData(orderMap, 0);
         strokes.Apply(false);
-        texture.SetPixels32(page.atlas);
+        texture.SetPixels32(atlas);
         texture.Apply(true);
     }
 }

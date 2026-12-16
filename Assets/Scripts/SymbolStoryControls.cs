@@ -1,5 +1,6 @@
 using TMPro;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 using VillageScroll;
 using static Folio;
@@ -47,7 +48,13 @@ public sealed class SymbolStoryControls : MonoBehaviour
     readonly System.Collections.Generic.List<VillageClickArea> pausedClickAreas =
         new System.Collections.Generic.List<VillageClickArea>();
     RectTransform villageContent, poemContent, toolbar;
-    RectTransform musicRoot;
+    RectTransform musicRoot, tabs;
+    Button readingButton;
+    TMP_Text readingInitial;
+    RawImage methodInitial;
+    Texture2D initialInk;
+    Color32[] initialPixels;
+    Camera pageCamera;
     AudioSource music;
     ScrollNoteGlyph musicIcon;
     ScrollRoseButton rose;
@@ -91,9 +98,9 @@ public sealed class SymbolStoryControls : MonoBehaviour
         CreateToolbar();
         CreateRose();
         CreateMusic();
+        CreateTabs();
         notebook = canvas.gameObject.AddComponent<CipherNotebook>();
         notebook.Bind(folio, encoder, ReadPoem, RestartReading);
-        notebook.Mute(startMuted);
         FitBars();
         encoder.ThreeCorrect += ShowTriple;
         encoder.SelectPage(false, villageContent);
@@ -241,7 +248,7 @@ public sealed class SymbolStoryControls : MonoBehaviour
 
     public void ToggleReading()
     {
-        if (!ready || !isActiveAndEnabled) return;
+        if (!ready || !isActiveAndEnabled || notebook.Writing) return;
         if (!readingPoem)
         {
             villageTop = Top();
@@ -295,7 +302,7 @@ public sealed class SymbolStoryControls : MonoBehaviour
             if (encoder.mode == 2) encoder.NextMode();
             GeneratePoem();
         }
-        else village.RestartGame(); // back to empty Day 0; the next parchment click creates Day 1
+        else village.RestartGame();
         encoder.RestartCurrent(freshCipherOnRestart);
         encoder.SyncText();
         RestoreTop(1f);
@@ -313,8 +320,10 @@ public sealed class SymbolStoryControls : MonoBehaviour
 
     public void CycleMethod()
     {
-        if (!ready || !isActiveAndEnabled) return;
+        if (!ready || !isActiveAndEnabled || notebook.Writing) return;
+        float top = Top();
         encoder.SwitchMethod();
+        RestoreTop(top);
         RefreshUI();
     }
 
@@ -332,6 +341,8 @@ public sealed class SymbolStoryControls : MonoBehaviour
         solved = false;
         if (rose != null) rose.Hide();
         notebook.ResetPage();
+        readingInitial.text = readingPoem ? "P" : "V";
+        UpdateInitial();
         cipherText.text = encoder.mode == 0 ? "Cipher: All" :
             encoder.mode == 1 ? "Cipher: Dialog" : "Cipher: Off";
         // This number belongs to the glyph generator. Text generation has its own random state.
@@ -354,14 +365,20 @@ public sealed class SymbolStoryControls : MonoBehaviour
     {
         if (Time.unscaledTime < noticeUntil) return;
         string hint;
-        if (solved) hint = readingPoem
+        if (OverTab(methodButton))
+            hint = encoder.method == SymbolMethod.ReedAndStone ? "Reed & Stone    Click For Frame Grammar" :
+                encoder.method == SymbolMethod.Grammar ? "Frame Grammar    Click For Turtle" :
+                "Turtle    Click For Reed & Stone";
+        else if (OverTab(readingButton))
+            hint = readingPoem ? "Poem    Click For Village" : "Village    Click For Poem";
+        else if (solved) hint = readingPoem
             ? "Scroll Deciphered!    Click The Seal To Begin Again."
             : "All Symbols Deciphered!    Read On Or Click The Seal To Restart.";
         else if (!readingPoem && village.Error != null) hint = "Check The Village Settings In The Console.";
-        else if (!readingPoem && village.Simulation != null && village.Simulation.Day == 0)
-            hint = "Click The Parchment To Begin Day 1.";
+        else if (!readingPoem && !village.IsPresenting && encoder.mode != 2)
+            hint = "Hover And Type To Guess.    Click The Parchment For The Next Day.";
         else if (encoder.mode != 2)
-            hint = encoder.useTurtle
+            hint = encoder.FoldsCase
                 ? "Hover A Symbol And Type A Letter.    Backspace Clears A Guess."
                 : "Hover And Type.    Shift For Capitals.    Backspace Clears A Guess.";
         else hint = readingPoem ? "Choose New Scroll To Begin Again." : "Click The Parchment For The Next Day.";
@@ -373,6 +390,7 @@ public sealed class SymbolStoryControls : MonoBehaviour
     void LateUpdate()
     {
         if (!ready) return;
+        if (!readingPoem && village.Error == null && village.Simulation.Day == 0) village.TryNextDay();
         if (!notebook.Writing) CheckReading();
         notebook.Tick();
         if (notebook.Writing) scroll.StopMovement();
@@ -461,6 +479,8 @@ public sealed class SymbolStoryControls : MonoBehaviour
         reader.localScale = Vector3.one * scale;
         reader.anchoredPosition = new Vector2(-notebook.Width * .5f + 7 * unit, 0);
         toolbar.localScale = Vector3.one * Mathf.Min(1, width / 1035);
+        tabs.localScale = Vector3.one * unit;
+        tabs.anchoredPosition = new Vector2(0, screen.height * .31f);
         musicRoot.localScale = Vector3.one * unit;
         musicRoot.anchoredPosition = new Vector2(-notebook.Width - unit * 31, -unit * 49);
         if (rose != null && rose.gameObject.activeSelf) rose.Fit(unit);
@@ -476,6 +496,75 @@ public sealed class SymbolStoryControls : MonoBehaviour
         folio.Label(label, "Next", 23, Red);
         rose = root.gameObject.AddComponent<ScrollRoseButton>();
         rose.Configure(host, seal.gameObject, label.gameObject, RestartReading);
+    }
+
+    void CreateTabs()
+    {
+        pageCamera = canvas.GetComponent<Canvas>().worldCamera;
+        tabs = Box("Page tabs", canvas, 0, 0, 0, 0, 0, 0);
+        if (methodButton == null) methodButton = Tab("Symbols", 38);
+        methodButton.onClick.AddListener(CycleMethod);
+        readingButton = Tab("Reading mode", -38);
+        readingButton.onClick.AddListener(ToggleReading);
+
+        Color gold = new Color32(255, 232, 155, 255);
+        int size = encoder.Alphabet.width / SymbolInk.Columns;
+        initialPixels = new Color32[size * size];
+        initialInk = new Texture2D(size, size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp };
+        methodInitial = folio.Picture(Box("A", methodButton.transform, -14, 0, 36, 36), initialInk);
+        methodInitial.color = gold;
+        readingInitial = folio.Label(Box("Initial", readingButton.transform, -14, 0, 38, 42), "", 31, gold);
+    }
+
+    Button Tab(string title, float y)
+    {
+        var tab = Box(title, tabs, 40, y, 80, 58);
+        var ribbon = Box("Ribbon", tab, 0, 0, 66, 80);
+        ribbon.localRotation = Quaternion.Euler(0, 0, 90);
+        var face = folio.Cut(ribbon, 196, 72, 72, 117);
+        face.raycastTarget = true;
+        var button = tab.gameObject.AddComponent<Button>();
+        button.targetGraphic = face;
+        button.navigation = new Navigation { mode = Navigation.Mode.None };
+        var colors = ColorBlock.defaultColorBlock;
+        colors.highlightedColor = new Color(1, .8f, .54f);
+        colors.pressedColor = new Color(.75f, .51f, .32f);
+        colors.fadeDuration = .08f;
+        button.colors = colors;
+        return button;
+    }
+
+    bool OverTab(Button button)
+    {
+        return !notebook.Writing && Mouse.current != null &&
+            RectTransformUtility.RectangleContainsScreenPoint((RectTransform)button.transform,
+                Mouse.current.position.ReadValue(), pageCamera);
+    }
+
+    // Keep the actual A, including the quill texture. Centre the ink, since
+    // some letters occupy only a corner of their typesetting cell.
+    void UpdateInitial()
+    {
+        encoder.CopyLetter(1, initialPixels, null);
+        int size = initialInk.width;
+        int left = size, right = 0, bottom = size, top = 0;
+        for (int i = 0; i < initialPixels.Length; i++)
+        {
+            byte alpha = initialPixels[i].a;
+            initialPixels[i] = new Color32(255, 255, 255, alpha);
+            if (alpha == 0) continue;
+            int x = i % size, y = i / size;
+            left = Mathf.Min(left, x);
+            right = Mathf.Max(right, x + 1);
+            bottom = Mathf.Min(bottom, y);
+            top = Mathf.Max(top, y + 1);
+        }
+        initialInk.SetPixels32(initialPixels);
+        initialInk.Apply();
+        if (right <= left) return;
+        float width = right - left + 4, height = top - bottom + 4;
+        methodInitial.uvRect = new Rect((left - 2f) / size, (bottom - 2f) / size, width / size, height / size);
+        methodInitial.rectTransform.sizeDelta = new Vector2(width, height) * (27 / Mathf.Max(width, height));
     }
 
     void CreateMusic()
@@ -509,7 +598,6 @@ public sealed class SymbolStoryControls : MonoBehaviour
         music.mute = !music.mute;
         if (!music.mute && !music.isPlaying && music.clip != null) music.Play();
         musicIcon.SetMuted(music.mute, Color.white);
-        notebook.Mute(music.mute);
     }
 
     TMP_Text Action(ref Button button, string name, int slot, float x, float width,
@@ -553,9 +641,8 @@ public sealed class SymbolStoryControls : MonoBehaviour
         Rule(Box("Hairline", toolbar, 0, 32, 1010, 1.4f), new Color32(179,112,44,255));
         for (int i = -1; i <= 1; i += 2)
             folio.Cut(Box("Star", toolbar, i * 168, 5, 21, 21), 254, 218, 24, 26);
-        if (methodButton != null) methodButton.gameObject.SetActive(false);
         if (restartButton != null) restartButton.gameObject.SetActive(false);
-        cipherText = Action(ref cipherButton, "Cipher", 0, -336, 187, CycleCipher);
+        cipherText = Action(ref cipherButton, "Cipher", 0, -336, 206, CycleCipher);
         if (seedLabel == null) seedLabel = folio.Label(Box("Seed", toolbar, 0, 4, 180, 47), "", 22, Red);
         Action(ref seedButton, "New Scroll", 3, 336, 186, RestartReading);
         if (feedbackLabel == null)
@@ -568,7 +655,10 @@ public sealed class SymbolStoryControls : MonoBehaviour
 
     void OnDestroy()
     {
+        if (initialInk != null) Destroy(initialInk);
         if (!ready) return;
+        if (methodButton != null) methodButton.onClick.RemoveListener(CycleMethod);
+        if (readingButton != null) readingButton.onClick.RemoveListener(ToggleReading);
         if (encoder != null) encoder.ThreeCorrect -= ShowTriple;
         if (cipherButton != null) cipherButton.onClick.RemoveListener(CycleCipher);
         if (seedButton != null) seedButton.onClick.RemoveListener(RestartReading);

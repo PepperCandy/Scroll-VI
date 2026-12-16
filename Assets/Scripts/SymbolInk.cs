@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using UnityEngine;
 
+public enum SymbolMethod { ReedAndStone, Grammar, Turtle }
+
 // The specimen and TMP use the same nib. Cell coordinates run from -.5 to .5.
 public static class SymbolInk
 {
@@ -55,19 +57,34 @@ public static class SymbolInk
     public static void Paint(Color32[] pixels, int size, int seed, bool useTurtle, Color32 ink, float width,
         float[] order = null)
     {
+        Paint(pixels, size, seed, useTurtle ? SymbolMethod.Turtle : SymbolMethod.ReedAndStone, ink, width, order);
+    }
+
+    public static void Paint(Color32[] pixels, int size, int seed, SymbolMethod method, Color32 ink, float width,
+        float[] order = null)
+    {
         Color32 paper = new Color32(ink.r, ink.g, ink.b, 0);
         for (int i = 0; i < pixels.Length; i++) pixels[i] = paper;
         if (width <= 0 || ink.a == 0) return;
 
         int Offset(int i) => i % Columns * size + i / Columns * size * size * Columns;
-        if (useTurtle)
+        if (method == SymbolMethod.Grammar || method == SymbolMethod.Turtle)
         {
-            var turtle = new SymbolTurtle(seed);
-            for (int i = 0; i < TurtleCount; i++)
+            System.Func<int, List<List<Vector2>>> symbol;
+            if (method == SymbolMethod.Grammar)
+            {
+                symbol = new FrameGrammar(seed).GetSymbol;
+                // The frame alphabet's small rings close up at the quill's full width.
+                width = Mathf.Min(width, .12f);
+            }
+            else symbol = new SymbolTurtle(seed).GetSymbol;
+
+            // Both base-three alphabets reserve zero and map A through Z to 1..26.
+            for (int i = 0; i < SymbolGrammar.CaseSize; i++)
             {
                 float travel = 0;
-                foreach (var path in turtle.GetSymbol(i + 1))
-                    travel = TurtleStroke(pixels, Offset(i), size, ink.a, path, width * size / 3.6f, order, travel);
+                foreach (var path in symbol(i + 1))
+                    travel = RoundStroke(pixels, Offset(i), size, ink.a, path, width * size / 3.6f, order, travel);
             }
             return;
         }
@@ -92,13 +109,14 @@ public static class SymbolInk
         else System.Threading.Tasks.Parallel.For(0, workers, PaintCells);
     }
 
-    // Compare silhouettes with a plain nib. Surface detail and pen pressure
-    // must not change which glyph a seed selects.
+    // Use a fixed nib for both scenes so page scale and texture never affect the grammar.
     internal sealed class Nib
     {
         readonly int size;
         readonly float width;
-        readonly ushort[] coverage;
+        readonly ushort[] coverage, twice;
+        int contact; // Negative while recording ink, otherwise counting contact with the mask.
+        readonly int[] inkColumns, doubleColumns;
         readonly int[] left, right;
 
         public Nib(int size, float width)
@@ -106,38 +124,86 @@ public static class SymbolInk
             this.size = size;
             this.width = width;
             coverage = new ushort[size * size];
+            twice = new ushort[size * size];
+            inkColumns = new int[size];
+            doubleColumns = new int[size];
             left = new int[size * 4];
             right = new int[size * 4];
         }
 
-        public void Draw(List<List<Vector2>> strokes, Color32[] pixels, int offset, int stride, byte opacity)
+        void SweepPaths(List<List<Vector2>> strokes)
         {
             System.Array.Clear(coverage, 0, coverage.Length);
-            foreach (var path in strokes)
+            System.Array.Clear(twice, 0, twice.Length);
+            foreach (var path in strokes) OutlineStroke(path, strokes);
+        }
+
+        void OutlineStroke(List<Vector2> path, List<List<Vector2>> strokes)
+        {
+            if (path.Count > 1)
             {
-                if (path.Count == 1)
-                {
-                    Vector2 c = path[0];
-                    Vector2 high = new Vector2(.14f, 1.07f) * width;
-                    Vector2 side = new Vector2(.84f, .06f) * width;
-                    Quad(c + high, c + side, c - high, c - side);
-                }
-                else Outline(path, strokes);
+                Outline(path, strokes);
+                return;
             }
+            Vector2 c = path[0];
+            Vector2 high = new Vector2(.14f, 1.07f) * width;
+            Vector2 side = new Vector2(.84f, .06f) * width;
+            Quad(c + high, c + side, c - high, c - side);
+        }
+
+        // Trace the original, unwelded stroke over the double-ink mask.
+        public int Contact(List<Vector2> path, List<List<Vector2>> strokes)
+        {
+            contact = 0;
+            OutlineStroke(path, strokes);
+            return contact;
+        }
+
+        static int Bits(int mask)
+        {
+            int bits = mask - ((mask >> 1) & 0x5555);
+            bits = (bits & 0x3333) + ((bits >> 2) & 0x3333);
+            bits = (bits + (bits >> 4)) & 0x0f0f;
+            return (bits + (bits >> 8)) & 31;
+        }
+
+        public int Overprint(List<List<Vector2>> strokes)
+        {
+            contact = -1;
+            SweepPaths(strokes);
+            System.Array.Clear(inkColumns, 0, size);
+            System.Array.Clear(doubleColumns, 0, size);
+            int ink = 0, repeated = 0, excess = 0;
             for (int y = 0; y < size; y++)
             {
-                int row = offset + y * stride;
+                int area = 0, overlap = 0;
                 for (int x = 0; x < size; x++)
                 {
-                    int mask = coverage[y * size + x];
-                    if (mask == 0) continue;
-                    int bits = mask - ((mask >> 1) & 0x5555);
-                    bits = (bits & 0x3333) + ((bits >> 2) & 0x3333);
-                    bits = (bits + (bits >> 4)) & 0x0f0f;
-                    int samples = (bits + (bits >> 8)) & 31;
-                    pixels[row + x].a = (byte)((opacity * samples + 8) / 16);
+                    int at = y * size + x;
+                    int paint = Bits(coverage[at]), reink = Bits(twice[at]);
+                    ink += paint;
+                    repeated += reink;
+                    if (y >= 5)
+                    {
+                        paint -= Bits(coverage[at - 5 * size]);
+                        reink -= Bits(twice[at - 5 * size]);
+                    }
+                    inkColumns[x] += paint;
+                    doubleColumns[x] += reink;
+                    area += inkColumns[x];
+                    overlap += doubleColumns[x];
+                    if (x >= 5)
+                    {
+                        area -= inkColumns[x - 5];
+                        overlap -= doubleColumns[x - 5];
+                    }
+                    // A 5x5 window contains 400 samples. A dark stroke on
+                    // its own cannot trigger the junction test.
+                    if (overlap >= 112 || (area >= 320 && overlap >= 40)) excess += overlap;
                 }
             }
+            if (repeated * 100 >= ink * 15) excess += repeated;
+            return excess;
         }
 
         // Elliptical nib with a fixed writing angle.
@@ -248,7 +314,14 @@ public static class SymbolInk
                 while (x < end)
                 {
                     int n = Mathf.Min(4 - (x & 3), end - x);
-                    coverage[row + (x >> 2)] |= (ushort)(((1 << n) - 1) << (shift + (x & 3)));
+                    int cell = row + (x >> 2);
+                    ushort span = (ushort)(((1 << n) - 1) << (shift + (x & 3)));
+                    if (contact >= 0) contact += Bits(twice[cell] & span);
+                    else
+                    {
+                        twice[cell] |= (ushort)(coverage[cell] & span);
+                        coverage[cell] |= span;
+                    }
                     x += n;
                 }
             }
@@ -279,7 +352,7 @@ public static class SymbolInk
         }
     }
 
-    static float TurtleStroke(Color32[] pixels, int offset, int size, byte opacity, List<Vector2> path,
+    static float RoundStroke(Color32[] pixels, int offset, int size, byte opacity, List<Vector2> path,
         float radius, float[] order, float travel)
     {
         Vector2 center = new Vector2(size * .5f, size * .5f);

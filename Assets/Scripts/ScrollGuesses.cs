@@ -4,16 +4,16 @@ using System.Text;
 // Awards stay earned. An edited or erased letter only wears italics when correct.
 public sealed class ScrollGuesses
 {
-    readonly bool turtle;
     readonly char[] typed;
     readonly float[] started;
     ulong flashing, lit, celebrated;
+    public bool FoldsCase { get; }
     public ulong Confirmed { get; private set; }
 
-    public ScrollGuesses(bool turtle)
+    public ScrollGuesses(bool foldsCase)
     {
-        this.turtle = turtle;
-        int count = turtle ? SymbolGrammar.CaseSize : SymbolGrammar.Count;
+        FoldsCase = foldsCase;
+        int count = FoldsCase ? SymbolGrammar.CaseSize : SymbolGrammar.Count;
         typed = new char[count + 1];
         started = new float[count + 1];
     }
@@ -23,7 +23,7 @@ public sealed class ScrollGuesses
     {
         if (id < 1 || id >= typed.Length) return false;
         int index = SymbolGrammar.Index(typed[id]);
-        if (turtle) index %= SymbolGrammar.CaseSize;
+        if (FoldsCase) index %= SymbolGrammar.CaseSize;
         return index == id - 1;
     }
     public bool Flashing(int id) { return (flashing & (1UL << id)) != 0; }
@@ -55,7 +55,7 @@ public sealed class ScrollGuesses
             if (Earned(i) || !Correct(i)) continue;
             Confirm(i, now);
             if (letters.Length > 0) letters.Append("   ");
-            letters.Append(turtle ? char.ToUpperInvariant(typed[i]) : typed[i]);
+            letters.Append(FoldsCase ? char.ToUpperInvariant(typed[i]) : typed[i]);
         }
         return letters.ToString();
     }

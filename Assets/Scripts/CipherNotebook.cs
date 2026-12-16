@@ -30,7 +30,7 @@ public sealed class CipherNotebook : MonoBehaviour
     Camera pageCamera;
     int count, completed, nextStroke;
     ulong recorded;
-    bool turtle, finalBatch;
+    bool finalBatch;
     public bool Finished { get; private set; }
     float slide, start;
     public bool Writing => count != 0 || (ending != null && ending.gameObject.activeSelf);
@@ -77,18 +77,18 @@ public sealed class CipherNotebook : MonoBehaviour
         if (count != 0) End();
         if (ending.gameObject.activeSelf) CloseEnding();
         if (encoder.Confirmed == 0) Finished = false;
-        turtle = encoder.useTurtle;
+        bool folded = encoder.FoldsCase;
         recorded = encoder.Confirmed;
         completed = 0;
         for (int i = 0; i < Letters; ++i)
         {
-            bool used = !turtle || i < SymbolGrammar.CaseSize;
+            bool used = !folded || i < SymbolGrammar.CaseSize;
             keys[i].gameObject.SetActive(used);
             int column = i / 13;
-            float x = turtle ? -95 + column * 143 : -122 + column * 70 + (column >= 2 ? 6 : 0);
+            float x = folded ? -95 + column * 143 : -122 + column * 70 + (column >= 2 ? 6 : 0);
             float y = 206 - i % 13 * 36;
             keys[i].rectTransform.anchoredPosition = new Vector2(x, y);
-            entries[i].rectTransform.anchoredPosition = new Vector2(x + (turtle ? 61 : 33), y);
+            entries[i].rectTransform.anchoredPosition = new Vector2(x + (folded ? 61 : 33), y);
             bool known = used && (recorded & (1UL << (i + 1))) != 0;
             entries[i].enabled = known;
             if (known) ++completed;
@@ -229,8 +229,6 @@ public sealed class CipherNotebook : MonoBehaviour
         pen.PlayOneShot(strokes[nextStroke], .77f);
         nextStroke = (nextStroke + 1) % strokes.Length;
     }
-
-    public void Mute(bool mute) => sound.mute = pen.mute = mute;
 
     static float Ease(float x) => Mathf.SmoothStep(0, 1, Mathf.Clamp01(x));
 
